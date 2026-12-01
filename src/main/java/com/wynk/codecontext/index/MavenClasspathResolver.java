@@ -48,7 +48,7 @@ import java.util.Set;
 
 /** Effective-model + Maven Resolver classpath construction for an immutable repository snapshot. */
 public final class MavenClasspathResolver {
-    public static final String VERSION = "maven-resolver-1.9.26-policy-3";
+    public static final String VERSION = "maven-resolver-1.9.26-reactor-1-policy-3";
     private static final int MAX_POMS = 256;
     private static final int MAX_ARTIFACTS = 1000;
     private static final long MAX_ARTIFACT_BYTES = 512L*1024*1024;
@@ -85,41 +85,41 @@ public final class MavenClasspathResolver {
             var importedModels=new LinkedHashMap<String,ModelSource>();
             var modelBudget=new java.util.concurrent.atomic.AtomicInteger();
             var models=new LinkedHashMap<Path,Model>();
-            var reactorCoordinates=new LinkedHashSet<String>();
             for(Path pom:poms.stream().sorted().toList()) {
                 Model model=effectiveModel(pom,root,reactorPoms,approvedRepositories,cache,importedModels,modelBudget);
                 requireCoordinate(model.getGroupId(),model.getArtifactId(),model.getVersion());
                 models.put(pom,model);
-                reactorCoordinates.add(coord(model.getGroupId(),model.getArtifactId(),model.getVersion()));
             }
-            for(var entry:models.entrySet()) {
-                Path pom=entry.getKey(); Model model=entry.getValue();
-                String module=root.relativize(pom.getParent()).toString().replace(File.separatorChar,'/');
-                var repositories=approvedRepositories.stream().map(RepositorySpec::remote).toList();
-                var session=newSession(cache);
-                var collect=new CollectRequest(); collect.setRepositories(repositories);
-                var dependencies=new ArrayList<org.eclipse.aether.graph.Dependency>();
-                for(Dependency d:model.getDependencies()) {
-                    String scope=normalizeScope(d.getScope());
-                    if(scope.equals("test")||scope.equals("system")) continue;
-                    if(reactorCoordinates.contains(coord(d.getGroupId(),d.getArtifactId(),d.getVersion()))) continue;
-                    requireCoordinate(d.getGroupId(),d.getArtifactId(),d.getVersion());
-                    requireSegment(d.getType());if(d.getClassifier()!=null&&!d.getClassifier().isBlank())requireSegment(d.getClassifier());
-                    var artifact=new DefaultArtifact(d.getGroupId(),d.getArtifactId(),d.getClassifier(),d.getType(),d.getVersion());
-                    var exclusions=d.getExclusions().stream().map(e->new Exclusion(e.getGroupId(),e.getArtifactId(),"*","*")).toList();
-                    dependencies.add(new org.eclipse.aether.graph.Dependency(artifact,scope,d.isOptional(),exclusions));
+            try(var workspace=new MavenReactorWorkspace(root,models)) {
+                for(var entry:models.entrySet()) {
+                    Path pom=entry.getKey(); Model model=entry.getValue();
+                    String module=root.relativize(pom.getParent()).toString().replace(File.separatorChar,'/');
+                    var repositories=approvedRepositories.stream().map(RepositorySpec::remote).toList();
+                    var view=workspace.forModule(pom);
+                    var session=newSession(cache);session.setWorkspaceReader(view);
+                    var collect=new CollectRequest(); collect.setRepositories(repositories);
+                    var dependencies=new ArrayList<org.eclipse.aether.graph.Dependency>();
+                    for(Dependency d:model.getDependencies()) {
+                        String scope=normalizeScope(d.getScope());
+                        if(scope.equals("test")||scope.equals("system")) continue;
+                        requireCoordinate(d.getGroupId(),d.getArtifactId(),d.getVersion());
+                        requireSegment(d.getType());if(d.getClassifier()!=null&&!d.getClassifier().isBlank())requireSegment(d.getClassifier());
+                        var artifact=new DefaultArtifact(d.getGroupId(),d.getArtifactId(),d.getClassifier(),d.getType(),d.getVersion());
+                        var exclusions=d.getExclusions().stream().map(e->new Exclusion(e.getGroupId(),e.getArtifactId(),"*","*")).toList();
+                        dependencies.add(new org.eclipse.aether.graph.Dependency(artifact,scope,d.isOptional(),exclusions));
+                    }
+                    collect.setDependencies(dependencies);
+                    var resolved=system.resolveDependencies(session,new DependencyRequest(collect,(node,parents)->!view.sourceArtifact(node.getArtifact())));
+                    var jars=resolved.getArtifactResults().stream().filter(a->a.getArtifact().getFile()!=null&&a.getArtifact().getExtension().equals("jar"))
+                            .map(a->a.getArtifact().getFile().toPath())
+                            .filter(p->Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && !PathContainment.isSymlink(p))
+                            .distinct().toList();
+                    if(jars.size()>MAX_ARTIFACTS) return Result.incomplete(commit,"ARTIFACT_LIMIT_EXCEEDED",modules);
+                    for(Path jar:jars) if(Files.size(jar)>MAX_ARTIFACT_BYTES) return Result.incomplete(commit,"ARTIFACT_SIZE_LIMIT_EXCEEDED",modules);
+                    var artifactRows=new LinkedHashMap<String,ResolvedDependency>();
+                    collectDependencies(resolved.getRoot(),0,artifactRows,view);
+                    modules.add(new ModuleClasspath(module,model.getGroupId(),model.getArtifactId(),model.getVersion(),model.getPackaging(),List.copyOf(jars),fingerprint(jars,view.sourceModules(resolved.getRoot()),commit),"RESOLVED",null,List.copyOf(artifactRows.values()),view.sourceModules(resolved.getRoot())));
                 }
-                collect.setDependencies(dependencies);
-                var resolved=system.resolveDependencies(session,new DependencyRequest(collect,null));
-                var jars=resolved.getArtifactResults().stream().filter(a->a.getArtifact().getFile()!=null)
-                        .map(a->a.getArtifact().getFile().toPath())
-                        .filter(p->Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && !PathContainment.isSymlink(p))
-                        .distinct().toList();
-                if(jars.size()>MAX_ARTIFACTS) return Result.incomplete(commit,"ARTIFACT_LIMIT_EXCEEDED",modules);
-                for(Path jar:jars) if(Files.size(jar)>MAX_ARTIFACT_BYTES) return Result.incomplete(commit,"ARTIFACT_SIZE_LIMIT_EXCEEDED",modules);
-                var artifactRows=new LinkedHashMap<String,ResolvedDependency>();
-                collectDependencies(resolved.getRoot(),0,artifactRows);
-                modules.add(new ModuleClasspath(module,model.getGroupId(),model.getArtifactId(),model.getVersion(),model.getPackaging(),List.copyOf(jars),fingerprint(jars),"RESOLVED",null,List.copyOf(artifactRows.values())));
             }
             return new Result(commit,List.copyOf(modules),true,null);
         } catch(Exception ex) { String detail=String.valueOf(ex.getMessage()).replaceAll("[\\r\\n]+"," ");return Result.incomplete(commit,"MAVEN_RESOLUTION_FAILED:"+ex.getClass().getSimpleName()+":"+detail.substring(0,Math.min(250,detail.length())),List.of()); }
@@ -175,21 +175,22 @@ public final class MavenClasspathResolver {
     }
     private static String normalizeScope(String scope) { return scope==null||scope.isBlank()?"compile":scope.toLowerCase(Locale.ROOT); }
     private static String coord(String g,String a,String v) { return String.valueOf(g)+":"+String.valueOf(a)+":"+String.valueOf(v); }
-    private static String fingerprint(List<Path> jars) throws Exception {
+    private static String fingerprint(List<Path> jars,List<String> reactor,String commit) throws Exception {
         var md=MessageDigest.getInstance("SHA-256");
-        for(Path p:jars){md.update(p.getFileName().toString().getBytes());md.update(Long.toString(Files.size(p)).getBytes());}
+        for(Path p:jars){md.update(p.getFileName().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));md.update((byte)0);md.update(artifactChecksum(p).getBytes(java.nio.charset.StandardCharsets.US_ASCII));}
+        if(!reactor.isEmpty()){md.update(commit.getBytes(java.nio.charset.StandardCharsets.UTF_8));for(String module:reactor){md.update((byte)0);md.update(module.getBytes(java.nio.charset.StandardCharsets.UTF_8));}}
         return java.util.HexFormat.of().formatHex(md.digest());
     }
-    private static void collectDependencies(org.eclipse.aether.graph.DependencyNode node,int depth,Map<String,ResolvedDependency> out) throws Exception {
+    private static void collectDependencies(org.eclipse.aether.graph.DependencyNode node,int depth,Map<String,ResolvedDependency> out,MavenReactorWorkspace.View workspace) throws Exception {
         for(var child:node.getChildren()) {
             var artifact=child.getArtifact();
-            if(artifact!=null&&artifact.getFile()!=null) {
+            if(artifact!=null&&artifact.getFile()!=null&&!workspace.sourceArtifact(artifact)) {
                 Path file=artifact.getFile().toPath();String checksum=artifactChecksum(file);
                 String scope=child.getDependency()==null?"compile":child.getDependency().getScope();boolean optional=child.getDependency()!=null&&child.getDependency().isOptional();
                 var row=new ResolvedDependency(artifact.getGroupId(),artifact.getArtifactId(),artifact.getVersion(),artifact.getClassifier()==null?"":artifact.getClassifier(),scope,depth>0,optional,file,checksum);
                 out.putIfAbsent(row.groupId()+":"+row.artifactId()+":"+row.version()+":"+row.classifier()+":"+scope,row);
             }
-            collectDependencies(child,depth+1,out);
+            collectDependencies(child,depth+1,out,workspace);
         }
     }
     static String artifactChecksum(Path file) throws Exception {
@@ -247,7 +248,12 @@ public final class MavenClasspathResolver {
         return List.copyOf(repositories);
     }
     public record ResolvedDependency(String groupId,String artifactId,String version,String classifier,String scope,boolean transitive,boolean optional,Path artifact,String sha256) {}
-    public record ModuleClasspath(String modulePath,String groupId,String artifactId,String version,String packaging,List<Path> jars,String fingerprint,String status,String reason,List<ResolvedDependency> dependencies) {}
+    public record ModuleClasspath(String modulePath,String groupId,String artifactId,String version,String packaging,List<Path> jars,String fingerprint,String status,String reason,List<ResolvedDependency> dependencies,List<String> reactorModules) {
+        public ModuleClasspath(String modulePath,String groupId,String artifactId,String version,String packaging,List<Path> jars,String fingerprint,String status,String reason,List<ResolvedDependency> dependencies) {
+            this(modulePath,groupId,artifactId,version,packaging,jars,fingerprint,status,reason,dependencies,List.of());
+        }
+        public ModuleClasspath { reactorModules=List.copyOf(reactorModules); }
+    }
     public record Result(String commit,List<ModuleClasspath> modules,boolean complete,String reason) {
         static Result incomplete(String commit,String reason,List<ModuleClasspath> modules){return new Result(commit,List.copyOf(modules),false,reason);}
     }

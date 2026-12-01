@@ -319,13 +319,17 @@ ON CONFLICT DO NOTHING
             var kotlinJars=new HashMap<String,Path>();
             var kotlinModules=files.stream().filter(f->f.path().endsWith(".kt"))
                     .map(f->moduleFor(snapshot,f.path(),mavenResult.modules())).distinct().toList();
-            for(String module:kotlinModules) {
+            for(String module:MavenSourceLayout.compilationOrder(kotlinModules,mavenResult.modules())) {
                 var cp=mavenResult.modules().stream().filter(m->m.modulePath().equals(module)).findFirst().orElse(null);
+                var visible=MavenSourceLayout.visibleModules(module,mavenResult.modules());
                 var sources=files.stream().filter(f->f.path().endsWith(".java")||f.path().endsWith(".kt"))
-                        .filter(f->moduleFor(snapshot,f.path(),mavenResult.modules()).equals(module))
+                        .filter(f->moduleFor(snapshot,f.path(),mavenResult.modules()).equals(module)
+                                ||f.path().endsWith(".java")&&visible.contains(moduleFor(snapshot,f.path(),mavenResult.modules())))
                         .map(f->snapshot.resolve(f.path())).toList();
+                var compilationJars=new ArrayList<Path>(cp==null?List.of():cp.jars());
+                for(String dependency:visible)if(kotlinJars.containsKey(dependency))compilationJars.add(kotlinJars.get(dependency));
                 var result=new com.wynk.codecontext.port.contract.source.KotlinJvmSemanticAnalyzer()
-                        .analyze(snapshot,sources,cp==null?List.of():cp.jars(),Files.createTempDirectory(snapshot,"kotlin-output-"));
+                        .analyze(snapshot,sources,compilationJars,Files.createTempDirectory(snapshot,"kotlin-output-"));
                 for(var source:sources)if(source.toString().endsWith(".kt"))
                     jdbc.update("INSERT INTO semantic_call_sites(repository_id,generation_id,commit_sha,file_path,start_line,end_line,invocation,resolution_status,evidence,confidence,extractor_version) VALUES(?,?,?,?,1,1,?,'INCOMPLETE',?,0,'kotlin-compiler-jvm')",
                             repo.id(),generation,commit,snapshot.relativize(source).toString(),"<kotlin-analysis-completeness>",result.diagnostic());
@@ -353,8 +357,8 @@ ON CONFLICT DO NOTHING
                 String module=moduleFor(snapshot,file.path(),mavenResult.modules());
                 var moduleCp=mavenResult.modules().stream().filter(m->m.modulePath().equals(module)).findFirst().orElse(null);
                 List<Path> jars=new ArrayList<>(moduleCp==null?List.of():moduleCp.jars());
-                if(kotlinJars.containsKey(module))jars.add(kotlinJars.get(module));
-                List<Path> moduleRoots=roots.stream().filter(p->{String relative=snapshot.relativize(p).toString().replace(File.separatorChar,'/');return module.isBlank()||relative.equals(module)||relative.startsWith(module+"/");}).toList();
+                for(String visible:MavenSourceLayout.visibleModules(module,mavenResult.modules()))if(kotlinJars.containsKey(visible))jars.add(kotlinJars.get(visible));
+                List<Path> moduleRoots=MavenSourceLayout.sourceRoots(snapshot,module,roots,mavenResult.modules());
                 if(moduleRoots.isEmpty())moduleRoots=List.of(snapshot);
                 for(var declaration:com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.declaredMethods(source,moduleRoots,jars))
                     ensureSemanticSymbol(repo,generation,commit,declaration.declaringType()+"#"+declaration.signature(),declaration.declaringType(),declaration.signature(),declaration.kind(),"RESOLVED");
@@ -399,7 +403,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?) RETURNING id
     }
 
     private static String moduleFor(Path snapshot,String file,List<MavenClasspathResolver.ModuleClasspath> modules) {
-        return modules.stream().map(MavenClasspathResolver.ModuleClasspath::modulePath).filter(p->!p.isBlank()&&(file.equals(p+"/pom.xml")||file.startsWith(p+"/"))).max(Comparator.comparingInt(String::length)).orElse("");
+        return MavenSourceLayout.moduleFor(file,modules);
     }
     private void persistMavenResolution(RepositoryRecord repo,UUID generation,String commit,MavenClasspathResolver.Result result) throws Exception {
         if(result.modules().isEmpty()) {
@@ -408,8 +412,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?) RETURNING id
             return;
         }
         for(var module:result.modules()) {
-            jdbc.update("INSERT INTO maven_module_classpaths(repository_id,generation_id,commit_sha,module_path,group_id,artifact_id,version,packaging,classpath_fingerprint,resolver_version,resolution_status,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(generation_id,module_path) DO UPDATE SET group_id=excluded.group_id,artifact_id=excluded.artifact_id,version=excluded.version,packaging=excluded.packaging,classpath_fingerprint=excluded.classpath_fingerprint,resolver_version=excluded.resolver_version,resolution_status=excluded.resolution_status,reason=excluded.reason,resolved_at=now()",
-                    repo.id(),generation,commit,module.modulePath(),module.groupId(),module.artifactId(),module.version(),module.packaging(),module.fingerprint(),MavenClasspathResolver.VERSION,module.status(),module.reason());
+            jdbc.update("INSERT INTO maven_module_classpaths(repository_id,generation_id,commit_sha,module_path,group_id,artifact_id,version,packaging,classpath_fingerprint,resolver_version,resolution_status,reason,reactor_modules) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb) ON CONFLICT(generation_id,module_path) DO UPDATE SET group_id=excluded.group_id,artifact_id=excluded.artifact_id,version=excluded.version,packaging=excluded.packaging,classpath_fingerprint=excluded.classpath_fingerprint,resolver_version=excluded.resolver_version,resolution_status=excluded.resolution_status,reason=excluded.reason,reactor_modules=excluded.reactor_modules,resolved_at=now()",
+                    repo.id(),generation,commit,module.modulePath(),module.groupId(),module.artifactId(),module.version(),module.packaging(),module.fingerprint(),MavenClasspathResolver.VERSION,module.status(),module.reason(),objectMapper.writeValueAsString(module.reactorModules()));
             jdbc.update("DELETE FROM maven_module_dependencies WHERE generation_id=? AND module_path=?",generation,module.modulePath());
             for(var dependency:module.dependencies()) jdbc.update("INSERT INTO maven_module_dependencies(generation_id,module_path,group_id,artifact_id,version,classifier,scope,transitive,optional,artifact_path,artifact_sha256,exclusions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING",
                     generation,module.modulePath(),dependency.groupId(),dependency.artifactId(),dependency.version(),dependency.classifier(),dependency.scope(),dependency.transitive(),dependency.optional(),dependency.artifact().toString(),dependency.sha256(),"[]");

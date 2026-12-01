@@ -7,8 +7,8 @@ Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable
 |---|---|
 | Branch | `fix/jackson3-postgres-acceptance` |
 | Local/remote HEAD (start of this closure) | `9bd5059007e302a409cc8f413026b6844df7efd8` |
-| Last green mandatory CI SHA | `9117d3b047b15b80f793968267cd4f1db6a4eb1b` |
-| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/45940651979 |
+| Last green mandatory CI SHA | `b6dbfa4077adcac12b8d89a3e83058d18a325571` |
+| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/45947493513 |
 | Prior failed CI | a374923/08c449c run 45636811199 — dual-ctor wiring; fixed in ab3dcbb |
 | Overall decision | **NOT READY FOR PRODUCTION** |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
@@ -21,13 +21,13 @@ Status vocabulary (this ledger):
 
 ## Resume checkpoint
 
-**Current master-directive phase:** Phase2 incremental context creation. Generation-isolated Graphify AST reuse/global relinking and populated-schema restore passed CI45940651979 on9117d3b (375 actual passed cases). Raw incremental contract extraction is now under consolidated validation. Lifecycle/onboarding, controlled-provider App revocation and missed-push recovery retain their earlier accepted evidence. Live-provider certification remains dependent on approved credentials/callback availability; later code phases remain actionable.
+**Current master-directive phase:** Incremental Graphify and five-family raw contract reuse have accepted CI evidence through b6dbfa4 (380 actual passed cases). Declared Maven reactor source/classpath intelligence is under consolidated validation. This metadata/source work executes no repository build plugins; enforced OS isolation remains required before new untrusted Gradle execution. Broader incremental dependency/semantic maintenance and later code phases remain actionable.
 
 **Overall:** **NOT READY FOR PRODUCTION** — live-provider certification, complete incremental context/contract maintenance, complete reactor/Gradle intelligence, general cross-repository method chains, remaining language/contract coverage and required operational/deployment/benchmark/client acceptance remain open. Earlier chunk reuse/provenance and specific application recovery assertions have passed; do not reopen those without new evidence.
 
 **Next executable actions (mandatory directive order):**
 
-1. Finish integrated raw contract reuse validation and remaining incremental semantic/dependency maintenance.
+1. Finish integrated Maven reactor source/classpath validation; continue remaining incremental semantic/dependency maintenance.
 2. Incremental contract/dependency maintenance and enforced OS isolation before enabling repository-controlled execution.
 3. Complete Maven reactors and safe Gradle resolution, guided by early read-only reference inspection.
 4. General bounded cross-repository method chains and independent parity acceptance.
@@ -91,6 +91,7 @@ Docker Desktop now runs locally with isolated owned fixtures; lack of a daemon i
 | XRI-VER | Version-pinned vs upgraded consumers | VERIFIED_PRODUCTION_READY | CI excludes upgraded consumer from semantic impacts |
 | XRI-PROP | Proposed-change classification inputs | VERIFIED_PRODUCTION_READY | Optional @ToolParam; schema + MCP proposedChange through Streamable HTTP @ 19aa954 |
 | XRI-HOP | Multi-hop / indirect callers | PARTIALLY_IMPLEMENTED | Re-export contract hops ≤3; bounded published intra-repository callers verified in ae417c1 CI; arbitrary cross-repository method propagation remains open |
+| XRI-REACTOR | Declared Maven reactor source/classpaths | IMPLEMENTED_UNVERIFIED | Effective workspace models, mediated external closure, source isolation and Kotlin order; focused real-service generation transitions passed; consolidated CI pending |
 | XRI-GRADLE | Gradle dependency resolution | PARTIALLY_IMPLEMENTED | Explicit unavailable coverage gap recorded; resolver still NOT_IMPLEMENTED |
 | REF-IND | No MultiRepo coupling | VERIFIED_PRODUCTION_READY | `ArchitecturalIndependenceTest` unit gate |
 | REF-PARITY | Functional parity matrix | PARTIALLY_IMPLEMENTED | See `docs/CROSS_REPO_IMPACT_PARITY_MATRIX.md` |
@@ -630,3 +631,18 @@ This is incremental reuse at extractor-input scope, not per-file parsing or comp
 
 
 Consolidated local validation for raw extraction completed on Java21: **363 unit/regression+17 real-service integration cases =380 passed**, zero failures/errors/skips. Both actual Graphify pipeline cases and the dedicated PostgreSQL raw-extraction case passed, along with all original impact/MCP/security/rollback/recovery/lifecycle cases. All14 CI Python report gates passed against actual XML. Six shell tests, CI YAML parsing and `git diff --check` passed. Actual PostgreSQL17 post-suite backup/restore fingerprinted and preserved public plus populated acceptance tables (including `contract_extractions`), Flyway, pgvector and the pre-mutation witness. Logs: `target/contract-incremental-{unit,full-acceptance,restore-drill}.log`. Exact-commit CI remains pending until this batch is pushed.
+
+
+## Accepted raw contract baseline and Maven reactor source intelligence
+
+CI45947493513 **SUCCESS** on exactly `b6dbfa4077adcac12b8d89a3e83058d18a325571`; downloaded actual XML confirms363 unit+17 real-service integration=380 passed, zero failures/errors/skips. Every workflow step, all14 report gates and the populated-schema restore passed. Raw reuse for the five opted-in static families has accepted CI evidence; broader incremental semantic/dependency maintenance remains incomplete.
+
+The next reactor block is **IMPLEMENTED_UNVERIFIED** pending consolidated integration and exact-commit CI. The earlier resolver dropped dependencies whose coordinates matched captured projects. It now uses sanitized effective snapshot POMs through a per-reactor workspace reader, collects their mediated external dependency closure and represents internal dependencies as source modules rather than invented JARs. Actual JAR fingerprints bind SHA-256 content; source closures bind repository commit and relative module paths.
+
+Source substitution is scoped to declared aggregation groups. Merely finding another tracked POM with matching coordinates does not authorize source substitution: independent projects continue to resolve approved published artifacts. Ambiguous/duplicate declarations within a group, cyclic aggregation/dependencies, overlapping aggregation and missing/escaping modules produce explicit incomplete resolution. External repository/checksum restrictions and parent/BOM snapshot containment remain unchanged. Build plugins are never executed.
+
+Java source visibility now follows the selected module and its declared transitive reactor closure, excluding undeclared nested/sibling modules. Kotlin modules compile in dependency order with declared peer Java sources and emitted peer Kotlin JARs, allowing mixed-language references. Forward V21 persists `reactor_modules` with existing repository/generation/commit-bound Maven classpath records; generator1.21 invalidates older indexing output.
+
+Focused evidence:16 resolver/layout tests passed (including nearest-version mediation, transitive external dependencies, test/provided scopes, independent matching coordinates, duplicate/cycle rejection and source isolation). The actual Graphify/PostgreSQL/Ollama/Zoekt indexing fixture passed its mixed-language reactor scenario across three commits: resolved Java/Kotlin sibling calls and exact target symbols, an API signature change produces unresolved old callers without overwriting old-generation evidence, upgraded callers resolve to the new target, and an undeclared module remains unresolved. All368 Java21 unit tests passed. The strengthened Graphify gate requires all three exact named cases, retaining the two previous cases. Full-suite results follow after execution.
+
+Limits remain explicit: generated sources/build plugins, non-JAR reactor artifact types and overlapping build selections are not synthesized or executed; unsupported resolution remains incomplete. This does not implement Gradle, OS execution isolation, general cross-repository method-chain parity or production capacity/deployment certification.

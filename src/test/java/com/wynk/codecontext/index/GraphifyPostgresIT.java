@@ -171,6 +171,54 @@ class GraphifyPostgresIT {
         assertContractExtractionReuse(null);
         assertCleanGraphEquivalent();
     }
+    @Test
+    void resolvesDeclaredMixedLanguageReactorModulesAcrossGenerationChanges()throws Exception {
+        fixture=Files.createTempDirectory(Files.createDirectories(Path.of(ROOT,"sources")),"reactor-").toRealPath();
+        writeFixture("pom.xml","<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>a-consumer</module><module>m-bridge</module><module>z-api</module><module>unrelated</module></modules></project>");
+        for(String module:java.util.List.of("a-consumer","m-bridge","z-api","unrelated")) {
+            String dependency=switch(module) {case "a-consumer"->"m-bridge";case "m-bridge"->"z-api";default->null;};
+            writeFixture(module+"/pom.xml","<project><modelVersion>4.0.0</modelVersion><parent><groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>"+module+"</artifactId>"+
+                    (dependency==null?"":"<dependencies><dependency><groupId>fixture</groupId><artifactId>"+dependency+"</artifactId><version>1</version></dependency></dependencies>")+"</project>");
+        }
+        String api="z-api/src/main/kotlin/example/Money.kt",bridge="m-bridge/src/main/kotlin/example/Bridge.kt",consumer="a-consumer/src/main/java/example/Consumer.java",unrelated="unrelated/src/main/java/example/Unrelated.java";
+        writeFixture(api,"package example\nclass Money { fun convert(value: String): String = value }\n");
+        writeFixture(bridge,"package example\nclass Bridge { fun relay(money: Money): String = money.convert(\"x\") }\n");
+        writeFixture(consumer,"package example; public class Consumer { public String call(Bridge bridge, Money money) { return bridge.relay(money); } public String direct(Money money) { return money.convert(\"x\"); } }");
+        writeFixture(unrelated,"package example; public class Unrelated { public String call(Money money) { return money.convert(\"x\"); } }");
+        String before;try(var git=org.eclipse.jgit.api.Git.init().setDirectory(fixture.toFile()).setInitialBranch("main").call()){before=commitFixture(git,"reactor baseline");}
+        String name="reactor-"+UUID.randomUUID().toString().replace("-","");
+        automaticallyOnboard(name,before);generation=repositories.currentGeneration(repository).orElseThrow();UUID initial=generation;
+        org.junit.jupiter.api.Assertions.assertEquals(5,jdbc.queryForObject("SELECT count(*) FROM maven_module_classpaths WHERE repository_id=? AND generation_id=? AND commit_sha=? AND resolution_status='RESOLVED'",Integer.class,repository,generation,before));
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Set.of("m-bridge","z-api"),new java.util.HashSet<>(json.readValue(jdbc.queryForObject("SELECT reactor_modules::text FROM maven_module_classpaths WHERE generation_id=? AND module_path='a-consumer'",String.class,generation),java.util.List.class)));
+        assertReactorTarget(consumer,"example.Money","convert(java.lang.String)");
+        assertReactorTarget(consumer,"example.Bridge","relay(example.Money)");
+        assertReactorTarget(bridge,"example.Money","convert(java.lang.String)");
+        assertUnresolvedReactorCall(unrelated);
+        writeFixture(api,"package example\nclass Money { fun convert(value: Int): String = value.toString() }\n");
+        String changed;try(var git=org.eclipse.jgit.api.Git.open(fixture.toFile())){changed=commitFixture(git,"break sibling method signature");}
+        generation=indexFixture(name,changed);
+        assertUnresolvedReactorCall(consumer);
+        org.junit.jupiter.api.Assertions.assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM semantic_call_sites WHERE generation_id=? AND declaring_type='example.Money' AND resolved_signature='convert(java.lang.String)' AND resolution_status='RESOLVED'",Integer.class,generation));
+        assertTrue(jdbc.queryForObject("SELECT count(*) FROM semantic_call_sites WHERE generation_id=? AND file_path=? AND declaring_type='example.Money' AND resolved_signature='convert(java.lang.String)' AND resolution_status='RESOLVED'",Integer.class,initial,consumer)>0,"previous-generation semantic evidence must be preserved");
+        writeFixture(bridge,"package example\nclass Bridge { fun relay(money: Money): String = money.convert(7) }\n");
+        writeFixture(consumer,"package example; public class Consumer { public String call(Bridge bridge, Money money) { return bridge.relay(money); } public String direct(Money money) { return money.convert(7); } }");
+        String repaired;try(var git=org.eclipse.jgit.api.Git.open(fixture.toFile())){repaired=commitFixture(git,"upgrade reactor callers");}
+        generation=indexFixture(name,repaired);
+        assertReactorTarget(consumer,"example.Money","convert(int)");assertReactorTarget(bridge,"example.Money","convert(int)");assertReactorTarget(consumer,"example.Bridge","relay(example.Money)");
+        assertUnresolvedReactorCall(unrelated);
+    }
+    private void assertReactorTarget(String file,String type,String signature) {
+        assertTrue(jdbc.queryForObject("""
+                SELECT count(*) FROM semantic_call_sites c JOIN semantic_call_edges e ON e.call_site_id=c.id AND e.generation_id=c.generation_id
+                JOIN semantic_symbols s ON s.id=e.target_symbol_id AND s.generation_id=c.generation_id
+                JOIN index_generations g ON g.id=c.generation_id AND g.repository_id=c.repository_id AND g.commit_sha=c.commit_sha
+                WHERE c.repository_id=? AND c.generation_id=? AND g.published AND c.file_path=? AND c.declaring_type=?
+                  AND c.resolved_signature=? AND c.resolution_status='RESOLVED' AND s.symbol_key=? AND c.dependency_artifact IS NULL
+                """,Integer.class,repository,generation,file,type,signature,type+"#"+signature)>0,"declared reactor source must resolve and persist its exact generation-bound target: "+file+" "+type+"#"+signature);
+    }
+    private void assertUnresolvedReactorCall(String file) {
+        assertTrue(jdbc.queryForObject("SELECT count(*) FROM semantic_call_sites WHERE generation_id=? AND file_path=? AND invocation LIKE '%convert%' AND resolution_status='UNRESOLVED' AND target_symbol_id IS NULL",Integer.class,generation,file)>0,"missing or undeclared reactor signatures must remain unresolved: "+file);
+    }
     private void assertContractExtractionReuse(UUID baseline) {
         org.junit.jupiter.api.Assertions.assertEquals(5,jdbc.queryForObject("SELECT count(*) FROM contract_extractions WHERE generation_id=?",Integer.class,generation));
         if(baseline==null)org.junit.jupiter.api.Assertions.assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM contract_extractions WHERE generation_id=? AND reused_from_generation IS NOT NULL",Integer.class,generation));

@@ -103,6 +103,80 @@ class MavenClasspathResolverTest {
         }
     }
 
+    @Test void resolvesDeclaredReactorSourcesAndMediatedExternalClosureWithoutSyntheticJars()throws Exception {
+        Path approved=temp.resolve("reactor-external");Files.createDirectories(approved);
+        installDescriptorArtifact(approved,"leaf","<project><modelVersion>4.0.0</modelVersion><groupId>org.acme</groupId><artifactId>leaf</artifactId><version>1</version></project>");
+        installDescriptorArtifact(approved,"entry","<project><modelVersion>4.0.0</modelVersion><groupId>org.acme</groupId><artifactId>entry</artifactId><version>1</version><dependencies><dependency><groupId>org.acme</groupId><artifactId>leaf</artifactId><version>1</version></dependency></dependencies></project>");
+        Path leaf2=approved.resolve("org/acme/leaf/2");Files.createDirectories(leaf2);
+        Path jar2=leaf2.resolve("leaf-2.jar");Files.copy(approved.resolve("org/acme/leaf/1/leaf-1.jar"),jar2);
+        Path pom2=leaf2.resolve("leaf-2.pom");Files.writeString(pom2,"<project><modelVersion>4.0.0</modelVersion><groupId>org.acme</groupId><artifactId>leaf</artifactId><version>2</version></project>");
+        writeChecksumSidecars(jar2);writeChecksumSidecars(pom2);
+        Path root=temp.resolve("source-reactor");Files.createDirectories(root);
+        Files.writeString(root.resolve("pom.xml"),"<project><modelVersion>4.0.0</modelVersion><groupId>app</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>api</module><module>bridge</module><module>consumer</module><module>unrelated</module><module>providedOnly</module><module>dependentOnProvided</module></modules></project>");
+        for(String module:List.of("api","bridge","consumer","unrelated","providedOnly","dependentOnProvided")) {
+            Path path=root.resolve(module);Files.createDirectories(path.resolve("src/main/java/example"));
+            String dependency=switch(module) {
+                case "api"->"<dependency><groupId>org.acme</groupId><artifactId>entry</artifactId><version>1</version></dependency>";
+                case "bridge"->"<dependency><groupId>app</groupId><artifactId>api</artifactId><version>1</version></dependency>";
+                case "consumer"->"<dependency><groupId>app</groupId><artifactId>bridge</artifactId><version>1</version></dependency><dependency><groupId>org.acme</groupId><artifactId>leaf</artifactId><version>2</version></dependency>";
+                case "unrelated"->"<dependency><groupId>app</groupId><artifactId>api</artifactId><version>1</version><scope>test</scope></dependency>";
+                case "providedOnly"->"<dependency><groupId>app</groupId><artifactId>api</artifactId><version>1</version><scope>provided</scope></dependency>";
+                case "dependentOnProvided"->"<dependency><groupId>app</groupId><artifactId>providedOnly</artifactId><version>1</version></dependency>";
+                default->"";
+            };
+            Files.writeString(path.resolve("pom.xml"),"<project><modelVersion>4.0.0</modelVersion><parent><groupId>app</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>"+module+"</artifactId><dependencies>"+dependency+"</dependencies></project>");
+        }
+        Files.writeString(root.resolve("api/src/main/java/example/Money.java"),"package example; public class Money { public String convert(String value) { return value; } }");
+        Path caller=root.resolve("consumer/src/main/java/example/Consumer.java");
+        Files.writeString(caller,"package example; public class Consumer { public String call(Money value) { return value.convert(\"x\"); } }");
+        Path duplicate=root.resolve("samples/duplicate");Files.createDirectories(duplicate);
+        Files.writeString(duplicate.resolve("pom.xml"),"<project><modelVersion>4.0.0</modelVersion><groupId>app</groupId><artifactId>api</artifactId><version>1</version></project>");
+        Path independent=root.resolve("samples/consumer");Files.createDirectories(independent);
+        Files.writeString(independent.resolve("pom.xml"),"<project><modelVersion>4.0.0</modelVersion><groupId>app</groupId><artifactId>independent</artifactId><version>1</version><dependencies><dependency><groupId>app</groupId><artifactId>api</artifactId><version>1</version></dependency></dependencies></project>");
+        Path publishedApi=approved.resolve("app/api/1");Files.createDirectories(publishedApi);
+        Path publishedJar=publishedApi.resolve("api-1.jar");try(var output=new JarOutputStream(Files.newOutputStream(publishedJar))){}
+        Path publishedPom=publishedApi.resolve("api-1.pom");Files.writeString(publishedPom,"<project><modelVersion>4.0.0</modelVersion><groupId>app</groupId><artifactId>api</artifactId><version>1</version></project>");
+        writeChecksumSidecars(publishedJar);writeChecksumSidecars(publishedPom);
+        var result=new MavenClasspathResolver().resolve(root,"reactor-commit",temp.resolve("source-reactor-cache"),List.of(new MavenClasspathResolver.RepositorySpec("approved",approved.toUri().toString(),Set.of())));
+        assertTrue(result.complete(),result.reason());
+        var consumer=result.modules().stream().filter(m->m.modulePath().equals("consumer")).findFirst().orElseThrow();
+        assertEquals(Set.of("api","bridge"),Set.copyOf(consumer.reactorModules()));
+        assertEquals(Set.of("entry","leaf"),consumer.dependencies().stream().map(MavenClasspathResolver.ResolvedDependency::artifactId).collect(java.util.stream.Collectors.toSet()));
+        assertTrue(consumer.dependencies().stream().filter(d->d.artifactId().equals("entry")).allMatch(MavenClasspathResolver.ResolvedDependency::transitive));
+        var selectedLeaf=consumer.dependencies().stream().filter(d->d.artifactId().equals("leaf")).toList();
+        assertEquals(1,selectedLeaf.size());assertEquals("2",selectedLeaf.getFirst().version());assertFalse(selectedLeaf.getFirst().transitive());
+        assertEquals(2,consumer.jars().size());
+        var independentCp=result.modules().stream().filter(m->m.modulePath().equals("samples/consumer")).findFirst().orElseThrow();
+        assertTrue(independentCp.reactorModules().isEmpty(),"independent projects cannot borrow a tracked but undeclared source module");
+        assertEquals(List.of("api-1.jar"),independentCp.jars().stream().map(p->p.getFileName().toString()).toList());
+        var roots=new java.util.ArrayList<Path>();roots.add(root.resolve("consumer/src/main/java"));for(String module:consumer.reactorModules())roots.add(root.resolve(module+"/src/main/java"));
+        var call=com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.analyze(caller,roots,consumer.jars()).callSites().stream().filter(c->c.expression().contains("convert")).findFirst().orElseThrow();
+        assertEquals("RESOLVED",call.resolutionStatus());assertEquals("example.Money",call.declaringType());assertEquals("convert(java.lang.String)",call.signature());
+        var isolated=result.modules().stream().filter(m->m.modulePath().equals("unrelated")).findFirst().orElseThrow();
+        assertTrue(isolated.reactorModules().isEmpty());assertTrue(isolated.jars().isEmpty());
+        var provided=result.modules().stream().filter(m->m.modulePath().equals("providedOnly")).findFirst().orElseThrow();
+        assertEquals(List.of("api"),provided.reactorModules());
+        var dependent=result.modules().stream().filter(m->m.modulePath().equals("dependentOnProvided")).findFirst().orElseThrow();
+        assertEquals(List.of("providedOnly"),dependent.reactorModules());assertTrue(dependent.jars().isEmpty(),"provided dependencies must not leak to downstream modules");
+        Path undeclared=root.resolve("unrelated/src/main/java/example/Consumer.java");Files.copy(caller,undeclared);
+        var unresolved=com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.analyze(undeclared,List.of(undeclared.getParent().getParent()),isolated.jars()).callSites().stream().filter(c->c.expression().contains("convert")).findFirst().orElseThrow();
+        assertEquals("UNRESOLVED",unresolved.resolutionStatus());
+    }
+
+    @Test void rejectsAmbiguousCoordinatesAndCyclicReactorDependencies()throws Exception {
+        for(boolean cycle:List.of(false,true)) {
+            Path root=temp.resolve("invalid-reactor-"+cycle);Files.createDirectories(root);
+            Files.writeString(root.resolve("pom.xml"),"<project><modelVersion>4.0.0</modelVersion><groupId>app</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>a</module><module>b</module></modules></project>");
+            for(String module:List.of("a","b")) {
+                Path folder=root.resolve(module);Files.createDirectories(folder);
+                String dependency=cycle?"<dependencies><dependency><groupId>app</groupId><artifactId>"+(module.equals("a")?"b":"a")+"</artifactId><version>1</version></dependency></dependencies>":"";
+                Files.writeString(folder.resolve("pom.xml"),"<project><modelVersion>4.0.0</modelVersion><groupId>app</groupId><artifactId>"+(cycle?module:"duplicate")+"</artifactId><version>1</version>"+dependency+"</project>");
+            }
+            var result=new MavenClasspathResolver().resolve(root,"invalid",temp.resolve("invalid-reactor-cache"),List.of());
+            assertFalse(result.complete());assertTrue(result.reason().contains(cycle?"cyclic Maven reactor":"duplicate Maven reactor"),result.reason());
+        }
+    }
+
     @Test void rejectsRepositoriesInjectedByTransitiveArtifactDescriptors() throws Exception {
         Path approved=temp.resolve("approved-artifacts"),unapproved=temp.resolve("unapproved-artifacts");
         Files.createDirectories(approved);Files.createDirectories(unapproved);

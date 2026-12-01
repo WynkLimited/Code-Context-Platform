@@ -237,3 +237,12 @@ This covers AST reuse and global relationship correctness, not incremental contr
 `contract_extractions` records the selected generation, extractor/version, input fingerprint and optional `reused_from_generation`. The five opted-in static families reuse only matching published repository/revision inputs. Their source suffixes include all files read by those extractors; repository build/ignore/language configuration changes force fresh extraction. Renames/deletions change the path/blob fingerprint. Raw rows contain no commit-specific symbol binding; enrichment and graph binding always run for the current commit and generation.
 
 Missing/corrupt raw cache entries trigger a cold extraction. Failed/unavailable extractors cannot inherit successful coverage from an earlier generation. Cache database failures fail the indexing attempt and preserve the published generation. Rows cascade with generation retention. Maven, REST, Kafka and protobuf/gRPC remain on the full extraction path; do not interpret raw cache hits as complete incremental dependency analysis. The mandatory `ContractExtractionCachePostgresIT` gate requires its exact one successful, unskipped case.
+
+
+## Maven reactor source classpaths
+
+`maven_module_classpaths.reactor_modules` lists the declared transitive source modules visible at that row's repository/generation/commit. The resolver reads captured effective POMs and approved external artifacts; it does not invoke Maven builds or create placeholder JARs. External artifact fingerprints include actual SHA-256 bytes. Reactor source fingerprints include the indexed commit and relative module closure.
+
+Only declared aggregation groups share source modules. Independent tracked projects use their approved published dependencies, even when another tracked POM has the same coordinates. Java roots exclude unrelated modules. Kotlin compilation follows dependency order and receives declared peer Java sources and compiled peer Kotlin artifacts. Unsupported/missing/escaping/ambiguous/cyclic aggregation produces incomplete resolution; generated build outputs and non-JAR reactor artifacts are not invented. Review resolution status/reason together with `reactor_modules`; source visibility is not evidence of a published release JAR.
+
+The mandatory Graphify PostgreSQL gate now requires three exact successful, unskipped cases, including `resolvesDeclaredMixedLanguageReactorModulesAcrossGenerationChanges`, which verifies mixed Java/Kotlin calls and source-generation transitions on real services.

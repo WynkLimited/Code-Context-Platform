@@ -154,7 +154,7 @@ jobs:
           "$RUNNER_TEMP/graphify/bin/pip" install --no-cache-dir 'graphifyy[ollama]==0.9.118'
           echo "$RUNNER_TEMP/graphify/bin" >> "$GITHUB_PATH"
           echo "GRAPHIFY_COMMAND=$RUNNER_TEMP/graphify/bin/graphify" >> "$GITHUB_ENV"
-      - name: PostgreSQL V1-V20 shared-library impact integration
+      - name: PostgreSQL V1-V21 shared-library impact integration
         run: |
           set -o pipefail
           mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify 2>&1 | tee target/postgres-integration-maven.log
@@ -243,11 +243,12 @@ jobs:
           skipped = sum(len(case.findall("skipped")) for case in cases)
           passed = len(cases) - failures - errors - skipped
           expected = {"runsPinnedGraphifyCliAndPersistsGenerationBoundNodesAndEdges",
-                      "indexesStructuralChunksThroughGraphifyOllamaPostgresAndHttpMcpThenReusesAndDeletesVectors"}
-          if len(cases) != 2 or passed != 2 or {case.get("name") for case in cases} != expected or failures or errors or skipped:
+                      "indexesStructuralChunksThroughGraphifyOllamaPostgresAndHttpMcpThenReusesAndDeletesVectors",
+                      "resolvesDeclaredMixedLanguageReactorModulesAcrossGenerationChanges"}
+          if len(cases) != 3 or passed != 3 or {case.get("name") for case in cases} != expected or failures or errors or skipped:
               print(f"Graphify gate failed: tests={len(cases)} passed={passed} failures={failures} errors={errors} skipped={skipped}", file=sys.stderr)
               sys.exit(1)
-          print("GraphifyPostgresIT: 2 passed, 0 failures, 0 errors, 0 skipped.")
+          print("GraphifyPostgresIT: 3 passed, 0 failures, 0 errors, 0 skipped.")
           PY
       - name: Verify generation retention and fencing report
         run: |
