@@ -39,6 +39,9 @@ spec:
             - {name: MCP_JWT_ISSUER, valueFrom: {secretKeyRef: {name: code-context-secrets, key: mcp-jwt-issuer}}}
             - {name: MCP_JWT_AUDIENCE, valueFrom: {secretKeyRef: {name: code-context-secrets, key: mcp-jwt-audience}}}
             - {name: MCP_JWT_PUBLIC_JWKS_FILE, value: /run/mcp-identity/public-jwks.json}
+            - {name: CODE_CONTEXT_SCIP_INBOX, value: /var/lib/code-context/scip-inbox}
+            - {name: CODE_CONTEXT_SCIP_REQUEST_OUTBOX, value: /var/lib/code-context/scip-outbox}
+            - {name: CODE_CONTEXT_SCIP_PRODUCER_MODE, value: external}
           resources:
             requests: {cpu: "2", memory: 6Gi}
             limits: {cpu: "6", memory: 16Gi}
@@ -48,6 +51,8 @@ spec:
           volumeMounts:
             - {name: repos, mountPath: /var/lib/code-context/repos}
             - {name: zoekt, mountPath: /data}
+            - {name: scip-inbox, mountPath: /var/lib/code-context/scip-inbox, readOnly: true}
+            - {name: scip-outbox, mountPath: /var/lib/code-context/scip-outbox}
             - {name: mcp-identity, mountPath: /run/mcp-identity, readOnly: true}
       volumes:
         - name: mcp-identity
@@ -57,3 +62,5 @@ spec:
               - {key: mcp-public-jwks, path: public-jwks.json}
         - {name: repos, persistentVolumeClaim: {claimName: repositories}}
         - {name: zoekt, persistentVolumeClaim: {claimName: zoekt-data}}
+        - {name: scip-inbox, persistentVolumeClaim: {claimName: scip-inbox}}
+        - {name: scip-outbox, emptyDir: {}}
