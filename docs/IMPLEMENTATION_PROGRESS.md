@@ -9,7 +9,7 @@ Local HEAD advancing past `e153c2e`. Schema V28.
 - Disposable WAL PITR restore-to-target + repaired drill script passed. Post-restore MCP against full app remains operator-dependent.
 - Real oasdiff 1.41.0 split-spec + disposable registry probe OK. Latency probe dry-run ready; live p95 pending acceptance stack.
 
-**Production decision: NO-GO** until exact-SHA CI green after readiness assert + outbound query fix.
+**Production decision: NO-GO** until exact-SHA CI green after pr_context auto-consumer assert update (CI 7edea2e readiness passed; remaining CONSUMER_REVISIONS_UNRESOLVED→COMPLETE).
 
 ## Continuation checkpoint — 2026-12-02 (Cursor verification)
 

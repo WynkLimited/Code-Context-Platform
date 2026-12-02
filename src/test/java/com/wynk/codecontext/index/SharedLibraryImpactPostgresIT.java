@@ -1249,7 +1249,13 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         var tracked=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"pullNumber",11)));
         assertEquals("SIGNED_PROVIDER_EVENT",tracked.path("revisionOrigin").asText());
         assertEquals(historical,tracked.path("headCommit").asText());
-        assertEquals("CONSUMER_REVISIONS_UNRESOLVED",tracked.path("impact").path("status").asText());
+        // Without explicit consumerCommits, pr_context must auto-discover authorized published defaults
+        // rather than silently falling back to the provider's default-branch publication alone.
+        assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",tracked.path("impact").path("consumerScope").asText(),tracked.toString());
+        assertEquals("PUBLISHED_DEFAULT_BRANCH",tracked.path("impact").path("revisionPolicy").asText(),tracked.toString());
+        assertEquals(historical,tracked.path("impact").path("afterCommit").asText(),tracked.toString());
+        assertNotEquals("CONSUMER_REVISIONS_UNRESOLVED",tracked.path("impact").path("status").asText(),
+                "auto-discovery must not require caller-supplied consumer SHAs: "+tracked.path("impact"));
 
         UUID trafficSource=UUID.randomUUID(),trafficDestination=UUID.randomUUID();
         var deployment=Map.of("service","revision-service","environment","production","commit",historical,
