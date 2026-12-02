@@ -5,14 +5,14 @@ Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable
 
 | Field | Value |
 |---|---|
-| Branch | `fix/jackson3-postgres-acceptance` |
-| Local/remote HEAD (start of this closure) | `9bd5059007e302a409cc8f413026b6844df7efd8` |
-| Last green mandatory CI SHA | `b6dbfa4077adcac12b8d89a3e83058d18a325571` |
-| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/45947493513 |
-| Prior failed CI | a374923/08c449c run 45636811199 — dual-ctor wiring; fixed in ab3dcbb |
-| Overall decision | **NOT READY FOR PRODUCTION** |
+| Branch | `codex/production-context-evolution` |
+| Local/remote HEAD | `aa5a151d35c513c9a827794f72d7bc24daab5e8d` |
+| Last green mandatory CI SHA | `aa5a151d35c513c9a827794f72d7bc24daab5e8d` |
+| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46879747706 |
+| Exact CI tests | 407 passed, 0 failed, 0 error, 0 skipped (388 unit + 19 postgres-integration) |
+| Overall decision | **CONDITIONAL GO** (feature-branch acceptance; not production deploy) |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
-| Reference repo (read-only) | `WynkLimited/MultiRepo-Code-Review-Agent` @ `main` / `65144c6060e97c491546674586ea8ae5020588c7` |
+| Reference repo (read-only) | `WynkLimited/MultiRepo-Code-Review-Agent` (MCP migration out of scope) |
 
 Status vocabulary (this ledger):  
 `NOT_IMPLEMENTED` · `PARTIALLY_IMPLEMENTED` · `IMPLEMENTED_UNVERIFIED` · `TEST_FAILED` · `BLOCKED` · `VERIFIED_PRODUCTION_READY` · `NOT_APPLICABLE_WITH_JUSTIFICATION`

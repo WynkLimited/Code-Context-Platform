@@ -9,7 +9,9 @@ Local HEAD advancing past `e153c2e`. Schema V28.
 - Disposable WAL PITR restore-to-target + repaired drill script passed. Post-restore MCP against full app remains operator-dependent.
 - Real oasdiff 1.41.0 split-spec + disposable registry probe OK. Latency probe dry-run ready; live p95 pending acceptance stack.
 
-**Production decision: NO-GO** until exact-SHA CI green after pr_context auto-consumer assert update (CI 7edea2e readiness passed; remaining CONSUMER_REVISIONS_UNRESOLVED→COMPLETE).
+**Hosted CI GREEN** at `aa5a151` https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46879747706 — Surefire XML **407 passed / 0 failed / 0 error / 0 skipped** (unit log 388 + postgres-integration 19). Local/remote SHA match.
+
+**Production decision: CONDITIONAL GO** for feature-branch acceptance. Remaining operator-dependent: org Schema Registry + Prometheus certification, non-prod Kubernetes apply/smoke (local kubectl context is production GKE — not used), representative multi-repo push-to-searchable p95 and concurrent MCP load, production WAL RPO/RTO sign-off, MultiRepo agent MCP migration (out of scope).
 
 ## Continuation checkpoint — 2026-12-02 (Cursor verification)
 
