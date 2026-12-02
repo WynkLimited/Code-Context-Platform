@@ -297,7 +297,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             }
             var kotlinAbi=buildAndPersistSemanticCallSites(repo,gen,files,sha,previous);
             String dependencyFingerprint=jdbc.query("""
-                SELECT string_agg(module_path||':'||fingerprint,',' ORDER BY module_path)
+                SELECT string_agg(module_path||':'||coalesce(classpath_fingerprint,''),',' ORDER BY module_path)
                 FROM maven_module_classpaths WHERE generation_id=?
                 """,(rs,n)->rs.getString(1),gen).stream().findFirst().orElse(null);
             if(scip!=null) {

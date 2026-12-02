@@ -1,15 +1,18 @@
 ## Continuation checkpoint — 2026-12-02 (Cursor verification)
 
-Local/remote branch `codex/production-context-evolution` at `f13e06a` (push authorized). Hosted CI run https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46861875056 was in progress on that SHA. Schema remains V28. Unsandboxed Java 21 non-IT Surefire (exclude `*IT`/`*PostgresIT`): **82 classes, 376 tests, 0 failures, 0 errors, 0 skipped**. Excluded IT classes (12): `ProductionDatabaseLeastPrivilegeIT`, `ApplicationReplicaConsistencyPostgresIT`, `ContractExtractionCachePostgresIT`, `GenerationRetentionPostgresIT`, `GraphifyPostgresIT`, `MavenRemoteModelIT`, `RepositoryLeaseProcessPostgresIT`, `SharedLibraryImpactPostgresIT`, `GitHubAppAccessPostgresIT`, `RepositoryLifecyclePostgresIT`, `RepositoryOnboardingPostgresIT`, `RepositoryRefreshPostgresIT`.
+Local/remote branch `codex/production-context-evolution` HEAD advancing past `f13e06a` → `e24f51b` → `1b45924` with classpath SQL repair pending push. Schema V28. Unsandboxed Java 21 non-IT Surefire: **82 classes, 376 tests, 0 failures, 0 errors, 0 skipped**. Excluded IT classes (12): `ProductionDatabaseLeastPrivilegeIT`, `ApplicationReplicaConsistencyPostgresIT`, `ContractExtractionCachePostgresIT`, `GenerationRetentionPostgresIT`, `GraphifyPostgresIT`, `MavenRemoteModelIT`, `RepositoryLeaseProcessPostgresIT`, `SharedLibraryImpactPostgresIT`, `GitHubAppAccessPostgresIT`, `RepositoryLifecyclePostgresIT`, `RepositoryOnboardingPostgresIT`, `RepositoryRefreshPostgresIT`.
+
+CI `f13e06a` run https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46861875056 **failed**: indexing SQL used nonexistent `maven_module_classpaths.fingerprint` (column is `classpath_fingerprint`), cascading SharedLibrary/Graphify/replica IT failures. Fix applied in working tree / follow-up commit.
 
 | Requirement | Current evidence and remaining coverage |
 |---|---|
-| SCIP lifecycle | Durable request→outbox→late inbox→reindex path asserted in `servesAnIsolatedCommit…` (cold snapshot without artifact, late artifact reindex, `INGESTED`, MCP symbol provenance). Unit golden classification: precision/recall 1.0 on compact overload/ctor/definition/reference cases (`ScipOccurrenceClassificationTest`). Kotlin SCIP remains unsupported. Duplicate/failure/retry/worker-crash and dependency-fingerprint mismatch service depth still expanding. |
-| Incremental semantics | Unchanged Java peer files must carry `SEMANTIC_REUSED` under matching classpath fingerprints; edited files must not. Existing add/delete/rename/dependency/full-rebuild snapshot equivalence remains in SharedLibrary IT. Broader transitive jar-byte invalidation measurements remain open. |
-| PR context / impact | Auto `impact` without `consumerCommits` asserts `AUTHORIZED_PUBLISHED_DEFAULT` / `PUBLISHED_DEFAULT_BRANCH`. Closed+merged PR records `merge_result_commit`, enqueues merge-result snapshot, and `pr_context` reports `mergeResultSnapshot.status=READY` for that exact commit. Multi-repo consumer-only Review Agent scenario depth remains open. |
-| Contracts / runtime / ops | Unchanged from prior V26–V28 slice. Live Collector/registry certification, OS isolation fail-closed for in-process Kotlin, disposable PITR restore, and representative ten-tool load remain open. |
+| SCIP lifecycle | Durable request→outbox→late inbox→reindex path asserted in `servesAnIsolatedCommit…`. Golden occurrence classification precision/recall 1.0 (`ScipOccurrenceClassificationTest`). Kotlin SCIP unsupported. |
+| Incremental semantics | Unchanged Java peer files assert `SEMANTIC_REUSED`; edited files must not. Existing add/delete/rename/full-rebuild equivalence remains. |
+| PR / impact | Auto consumer discovery + merge-result snapshot assertions in SharedLibrary IT. |
+| Security | Production requires `kotlin-compiler-isolation=required\|docker`; analyzer returns `KOTLIN_OS_ISOLATION_UNAVAILABLE` instead of unsafe process fallback. |
+| Contracts / runtime / ops | Split OpenAPI unit coverage present; live registry/Collector, disposable PITR (no local `psql`/`pg_basebackup`), and representative load remain open. |
 
-**Production decision: NO-GO** until exact-SHA CI green and remaining acceptance evidence close.
+**Production decision: NO-GO** until exact-SHA CI green.
 
 ## Continuation checkpoint — 2026-12-02
 
