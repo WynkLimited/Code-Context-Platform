@@ -1179,12 +1179,14 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
               HAVING count(*)>1) d
             """,Integer.class,scipReady);
         assertEquals(0,duplicateOcc,"duplicate SCIP occurrence relationships must not persist");
-        Integer coldGenerationCalls=jdbc.query("""
-            SELECT count(*) FROM semantic_call_sites WHERE generation_id=(
-              SELECT id FROM index_generations WHERE repository_id=? AND commit_sha=? AND snapshot_ready
-                AND scip_fingerprint IS NULL ORDER BY generation DESC LIMIT 1)
-            """,(rs,n)->rs.getObject(1,Integer.class),repository,historical).stream().findFirst().orElse(0);
-        assertTrue(jdbc.queryForObject("SELECT count(*) FROM semantic_call_sites WHERE generation_id=?",Integer.class,scipReady)
+        int coldGenerationCalls=jdbc.queryForObject("""
+            SELECT coalesce((
+              SELECT count(*)::int FROM semantic_call_sites WHERE generation_id=(
+                SELECT id FROM index_generations WHERE repository_id=? AND commit_sha=? AND snapshot_ready
+                  AND scip_fingerprint IS NULL ORDER BY generation DESC LIMIT 1)
+            ),0)
+            """,Integer.class,repository,historical);
+        assertTrue(jdbc.queryForObject("SELECT count(*)::int FROM semantic_call_sites WHERE generation_id=?",Integer.class,scipReady)
                 >=coldGenerationCalls,"SCIP enrichment must not drop AST call sites");
         assertTrue(scipRels>=0);
         var neighbors=structuredToolPayload(mcp.tool("neighbors",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
@@ -1891,13 +1893,26 @@ FROM semantic_call_sites WHERE id=?
         assertNotEquals(renamedGeneration,dependencyGeneration);
         assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM generation_files WHERE generation_id=? AND file_path='src/main/java/app/ConsumerCRenamed.java'",Integer.class,dependencyGeneration));
 
-        // SCIP-enriched differential: fulfill the durable outbox request via the isolated producer
-        // (no manual inbox placement), then compare incremental vs full reconstruction including SCIP facts.
+        // SCIP-enriched differential: add a self-contained Java anchor (no Maven classpath required by
+        // scip-java), fulfill the durable outbox request via the isolated producer (no manual inbox
+        // placement), then compare incremental vs full reconstruction including SCIP facts.
+        Path scipAnchor=consumerSource.resolve("src/main/java/app/ScipAnchor.java");
+        Files.writeString(scipAnchor,"""
+                package app;
+                public class ScipAnchor {
+                  public String version() { return "anchor"; }
+                  public String convert(String raw) { return raw == null ? "" : raw.trim(); }
+                  public String convert(Integer n) { return n == null ? "0" : Integer.toString(n); }
+                  public String pipeline(String raw) { return convert(convert(raw)); }
+                }
+                """);
+        try(Git git=Git.open(consumerSource.toFile())){commit(git,"add self-contained SCIP anchor");}
+        indexAndAwait("consumer-service-c","scip-anchor-"+UUID.randomUUID());
+        UUID anchorGeneration=repositories.currentGeneration(consumer).orElseThrow();
         String dependencyCommit=repositories.currentCommit(consumer).orElseThrow();
-        String priorScip=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,dependencyGeneration);
-        assertNull(priorScip,"dependency-refresh generation must start without SCIP so late enrichment is observable");
-        fulfillScipViaProducer(consumer,consumerSource,dependencyCommit,
-                "src/main/java/app/ConsumerCRenamed.java","src/main/java/app/ConsumerJavaPeer.java");
+        String priorScip=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,anchorGeneration);
+        assertNull(priorScip,"anchor generation must start without SCIP so late enrichment is observable");
+        fulfillScipViaProducer(consumer,consumerSource,dependencyCommit,"src/main/java/app/ScipAnchor.java");
         UUID scipGenerationId=awaitLateScipGeneration(consumer,dependencyCommit,null);
         assertTrue(jdbc.queryForObject("""
             SELECT count(*) FROM symbol_occurrences o
@@ -1910,7 +1925,7 @@ FROM semantic_call_sites WHERE id=?
             """,Integer.class,scipGenerationId)>0,
                 "reconciler must enrich or create call evidence from SCIP occurrences");
         var mcpAfterScip=structuredToolPayload(new LifecycleMcp(API_KEY).tool("symbol",Map.of(
-                "repository","Fixture/consumer-service-c","symbol","ConsumerCRenamed")));
+                "repository","Fixture/consumer-service-c","symbol","ScipAnchor")));
         assertEquals("AVAILABLE_FOR_INDEXED_DOCUMENTS",mcpAfterScip.path("precise").path("status").asText(),mcpAfterScip.toString());
         String scipDigest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,scipGenerationId);
         assertEquals(scipDigest,mcpAfterScip.path("precise").path("artifactSha256").asText());
@@ -1930,6 +1945,10 @@ FROM semantic_call_sites WHERE id=?
             assertTrue(dbOccurrenceLines.contains(line),
                     "MCP precise occurrence missing from PostgreSQL: "+line+" db="+dbOccurrenceLines);
         }
+        assertTrue(jdbc.queryForObject("""
+            SELECT count(*) FROM semantic_call_sites
+             WHERE generation_id=? AND file_path='src/main/java/app/ConsumerCRenamed.java'
+            """,Integer.class,scipGenerationId)>0,"unchanged callers remain after SCIP enrichment");
 
         List<String> incrementalSnapshot=indexedGenerationSnapshot(scipGenerationId);
         assertTrue(incrementalSnapshot.stream().anyMatch(line->line.startsWith("scip-occ:")),
@@ -1965,14 +1984,13 @@ FROM semantic_call_sites WHERE id=?
         assertEquals(incrementalSnapshot,indexedGenerationSnapshot(spaceGeneration));
         assertTrue(jdbc.queryForObject("SELECT embedding_fingerprint ~ '^[0-9a-f]{64}$' AND embedding_fingerprint<>? AND embedding_metadata->>'digest' ~ '^[0-9a-f]{64}$' AND (embedding_metadata->>'dimensions')::int=1024 FROM index_generations WHERE id=?",Boolean.class,"0".repeat(64),spaceGeneration));
 
-        // Source+SCIP rotation: edited Java must not keep the prior SCIP fingerprint or occurrence set.
+        // Source+SCIP rotation: edited anchor must not keep the prior SCIP fingerprint or occurrence set.
         String spaceDigest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,spaceGeneration);
-        Path renamed=consumerSource.resolve("src/main/java/app/ConsumerCRenamed.java");
-        Files.writeString(renamed,Files.readString(renamed)+"\n// scip rotation marker\n");
+        Files.writeString(scipAnchor,Files.readString(scipAnchor)+"\n// scip rotation marker\n");
         try(Git git=Git.open(consumerSource.toFile())){commit(git,"scip rotation source edit");}
         indexAndAwait("consumer-service-c","scip-rotation-"+UUID.randomUUID());
         String rotatedCommit=repositories.currentCommit(consumer).orElseThrow();
-        fulfillScipViaProducer(consumer,consumerSource,rotatedCommit,"src/main/java/app/ConsumerCRenamed.java");
+        fulfillScipViaProducer(consumer,consumerSource,rotatedCommit,"src/main/java/app/ScipAnchor.java");
         UUID rotatedGeneration=awaitLateScipGeneration(consumer,rotatedCommit,null);
         String rotatedDigest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,rotatedGeneration);
         assertNotEquals(spaceDigest,rotatedDigest,"edited sources must produce a distinct SCIP artifact digest");
@@ -1980,10 +1998,10 @@ FROM semantic_call_sites WHERE id=?
                 "rotated SCIP-enriched generation must differ from the prior SCIP snapshot");
         assertEquals(0,jdbc.queryForObject("""
             SELECT count(*) FROM semantic_call_sites
-             WHERE generation_id=? AND file_path='src/main/java/app/ConsumerCRenamed.java'
+             WHERE generation_id=? AND file_path='src/main/java/app/ScipAnchor.java'
                AND evidence LIKE '%SEMANTIC_REUSED%' AND evidence LIKE '%SCIP_%'
             """,Integer.class,rotatedGeneration),
-                "edited callers must not reuse stale SCIP-enriched semantic evidence");
+                "edited SCIP anchors must not reuse stale SCIP-enriched semantic evidence");
     }
 
     /** Isolated EXTERNAL_CI producer: outbox request → run-isolated-scip-java → inbox (no manual copy). */
