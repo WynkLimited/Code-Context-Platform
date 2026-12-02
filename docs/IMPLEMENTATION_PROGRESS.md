@@ -10,9 +10,9 @@ CI `f13e06a` run https://github.com/WynkLimited/Code-Context-Platform/actions/ru
 | Incremental semantics | Unchanged Java peer files assert `SEMANTIC_REUSED`; edited files must not. Existing add/delete/rename/full-rebuild equivalence remains. |
 | PR / impact | Auto consumer discovery + merge-result snapshot assertions in SharedLibrary IT. |
 | Security | Production requires `kotlin-compiler-isolation=required\|docker`; analyzer returns `KOTLIN_OS_ISOLATION_UNAVAILABLE` instead of unsafe process fallback. |
-| Contracts / runtime / ops | Split OpenAPI unit coverage present; live registry/Collector, disposable PITR (no local `psql`/`pg_basebackup`), and representative load remain open. |
+| Contracts / runtime / ops | Split OpenAPI compatible/breaking stub coverage; Schema Registry unavailable/ACL unit guards; runtime ingestion no-op when unset. PITR drill dry-run + disposable Docker PG assertion of drill SQL passed; host lacks native `psql`/`pg_basebackup` so true WAL archive RPO/RTO remains operator-dependent. Live Collector/registry and representative load remain open. |
 
-**Production decision: NO-GO** until exact-SHA CI green.
+**Production decision: NO-GO** until exact-SHA CI green for the classpath SQL repair and remaining acceptance.
 
 ## Continuation checkpoint — 2026-12-02
 

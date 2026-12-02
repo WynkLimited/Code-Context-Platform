@@ -92,4 +92,52 @@ class OpenApiDiffBundleTest {
         assertEquals("SPLIT_SPEC_SNAPSHOT", result.get("referenceMode"));
         assertTrue(((Number) result.get("beforeFiles")).intValue() >= 2);
     }
+
+    @Test
+    void distinguishesCompatibleAndBreakingOasdiffExitCodesForSplitSpecs() throws Exception {
+        var json = JsonMapper.builder().build();
+        Map<String, String> files = Map.of(
+                "api/openapi.yaml", """
+                        openapi: 3.0.0
+                        info: {title: demo, version: 1.0.0}
+                        paths:
+                          /money:
+                            get:
+                              responses:
+                                '200':
+                                  description: ok
+                                  content:
+                                    application/json:
+                                      schema:
+                                        $ref: '../schemas/money.yaml#/Money'
+                        """,
+                "schemas/money.yaml", """
+                        Money:
+                          type: object
+                          properties:
+                            amount: {type: integer}
+                        """);
+        Path compatible = temp.resolve("oasdiff-compatible");
+        Files.writeString(compatible, "#!/bin/sh\necho '[]'\nexit 0\n");
+        compatible.toFile().setExecutable(true);
+        String compatibleDigest = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(compatible)));
+        var ok = OpenApiDiff.compare(compatible.toString(), compatibleDigest, json, files::get, files::get, "api/openapi.yaml", 0);
+        assertEquals("COMPARISON_COMPLETE", ok.get("status"));
+        assertTrue(((java.util.List<?>) ok.get("changes")).isEmpty());
+
+        Path breaking = temp.resolve("oasdiff-breaking");
+        Files.writeString(breaking, """
+                #!/bin/sh
+                echo '[{"id":"api-path-removed","text":"removed the path /money"}]'
+                exit 1
+                """);
+        breaking.toFile().setExecutable(true);
+        String breakingDigest = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(breaking)));
+        var broken = OpenApiDiff.compare(breaking.toString(), breakingDigest, json, files::get, files::get, "api/openapi.yaml", 0);
+        assertEquals("BREAKING_CHANGES_REPORTED", broken.get("status"));
+        assertEquals("SPLIT_SPEC_SNAPSHOT", broken.get("referenceMode"));
+        assertTrue(broken.get("changes").toString().contains("api-path-removed"));
+    }
 }
