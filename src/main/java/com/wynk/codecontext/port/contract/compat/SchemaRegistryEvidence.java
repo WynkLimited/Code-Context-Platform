@@ -76,14 +76,22 @@ public final class SchemaRegistryEvidence {
         for(String mode:modes) {
             boolean forwardCompatible=check(json,hosts,root,authorization,subject,beforeVersion,afterSchema,afterType,mode);
             boolean reverseCompatible=check(json,hosts,root,authorization,subject,afterVersion,beforeSchema,beforeType,mode);
-            results.put(mode,Map.of(
-                    "afterAgainstBefore",forwardCompatible,
-                    "beforeAgainstAfter",reverseCompatible,
-                    "source","SCHEMA_REGISTRY_COMPATIBILITY_API",
-                    "mutatesRegistry",false));
+            results.put(mode,modeResult(forwardCompatible,reverseCompatible));
         }
+        return evaluationResult(results);
+    }
+
+    static Map<String,Object> modeResult(boolean afterAgainstBefore,boolean beforeAgainstAfter) {
         return Map.of(
-                "evaluatedModes",results,
+                "afterAgainstBefore",afterAgainstBefore,
+                "beforeAgainstAfter",beforeAgainstAfter,
+                "source","SCHEMA_REGISTRY_COMPATIBILITY_API",
+                "mutatesRegistry",false);
+    }
+
+    static Map<String,Object> evaluationResult(Map<String,Object> evaluatedModes) {
+        return Map.of(
+                "evaluatedModes",evaluatedModes,
                 "historicalPolicy","UNKNOWN_NOT_INFERRED_FROM_LIVE_CONFIG",
                 "note","currentPolicy is live registry configuration and may differ from the policy that applied historically");
     }
@@ -98,8 +106,9 @@ public final class SchemaRegistryEvidence {
 
     private static boolean check(JsonMapper json,List<String> hosts,String root,String authorization,
             String subject,int againstVersion,String schema,String schemaType,String mode) throws Exception {
-        URI uri=OutboundUrlGuard.requireAllowlistedHttps(
-                root+"/compatibility/subjects/"+subject+"/versions/"+againstVersion+"?verbose=true",
+        URI uri=OutboundUrlGuard.requireAllowlistedHttpsWithQuery(
+                root+"/compatibility/subjects/"+subject+"/versions/"+againstVersion,
+                "verbose=true",
                 hosts,InetAddress::getAllByName);
         var request=(HttpsURLConnection)uri.toURL().openConnection(Proxy.NO_PROXY);
         request.setRequestMethod("POST");

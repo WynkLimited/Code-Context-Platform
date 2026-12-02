@@ -168,9 +168,10 @@ public class RuntimeTelemetryIngester {
         List<String> hosts = List.of(allowedHosts.split(","));
         String encoded = URLEncoder.encode(METRIC + "{client_deployment_id=~\".+\",server_deployment_id=~\".+\"}",
                 StandardCharsets.UTF_8);
-        String url = queryUrl.replaceAll("/+$", "") + "/api/v1/query_range?query=" + encoded
+        String path = queryUrl.replaceAll("/+$", "") + "/api/v1/query_range";
+        String query = "query=" + encoded
                 + "&start=" + start.getEpochSecond() + "&end=" + end.getEpochSecond() + "&step=60";
-        URI uri = OutboundUrlGuard.requireAllowlistedHttps(url, hosts, InetAddress::getAllByName);
+        URI uri = OutboundUrlGuard.requireAllowlistedHttpsWithQuery(path, query, hosts, InetAddress::getAllByName);
         var request = (HttpsURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
         request.setRequestMethod("GET");
         request.setConnectTimeout(3_000);

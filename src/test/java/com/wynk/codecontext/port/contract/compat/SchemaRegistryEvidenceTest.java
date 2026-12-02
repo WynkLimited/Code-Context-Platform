@@ -40,4 +40,28 @@ class SchemaRegistryEvidenceTest {
                 || mode.contains("FORWARD")
                 || mode.contains("FULL")));
     }
+
+    @Test
+    void evaluationResultShapeNeverMutatesRegistryOrInfersHistoricalPolicy() {
+        var mode = SchemaRegistryEvidence.modeResult(true, false);
+        assertEquals(false, mode.get("mutatesRegistry"));
+        assertEquals(true, mode.get("afterAgainstBefore"));
+        assertEquals(false, mode.get("beforeAgainstAfter"));
+        assertEquals("SCHEMA_REGISTRY_COMPATIBILITY_API", mode.get("source"));
+
+        var result = SchemaRegistryEvidence.evaluationResult(java.util.Map.of("FULL", mode));
+        assertEquals("UNKNOWN_NOT_INFERRED_FROM_LIVE_CONFIG", result.get("historicalPolicy"));
+        assertEquals(mode, ((java.util.Map<?, ?>) result.get("evaluatedModes")).get("FULL"));
+    }
+
+    @Test
+    void evaluationIsNotSilentlySkippedWhenRegistryIsUnreachable() {
+        // Non-allowlisted / non-HTTPS endpoints must fail loudly, never degrade to a passing result.
+        assertThrows(IllegalArgumentException.class, () -> SchemaRegistryEvidence.read(json,
+                "http://registry.example", "registry.example",
+                "{\"Fixture/demo\":[\"orders-value\"]}", null, "Fixture/demo", "orders-value", 1, 2));
+        assertThrows(IllegalArgumentException.class, () -> SchemaRegistryEvidence.read(json,
+                "https://other.example", "registry.example",
+                "{\"Fixture/demo\":[\"orders-value\"]}", null, "Fixture/demo", "orders-value", 1, 2));
+    }
 }

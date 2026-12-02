@@ -1226,10 +1226,25 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         var notifications=client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/index-jobs/readiness/"+key))
                 .header("X-API-Key",API_KEY).GET().build(),HttpResponse.BodyHandlers.ofString());
         assertEquals(200,notifications.statusCode(),notifications.body());
+        // Late SCIP enrichment creates a second snapshot generation for the same commit; readiness
+        // must be complete for the latest ready generation without collapsing earlier generations.
+        UUID historicalReady=jdbc.queryForObject("""
+            SELECT id FROM index_generations WHERE repository_id=? AND commit_sha=? AND snapshot_ready
+            ORDER BY generation DESC LIMIT 1
+            """,UUID.class,repository,historical);
+        assertNotNull(historicalReady);
         var stages=new java.util.ArrayList<String>();
+        int historicalEventGenerations=0;
+        var seenGenerations=new java.util.LinkedHashSet<String>();
         json.readTree(notifications.body()).path("results").forEach(event -> {
-            if(historical.equals(event.path("commit").asText()))stages.add(event.path("capability").asText());
+            if(!historical.equals(event.path("commit").asText()))return;
+            seenGenerations.add(event.path("generation_id").asText());
+            if(historicalReady.toString().equals(event.path("generation_id").asText()))
+                stages.add(event.path("capability").asText());
         });
+        historicalEventGenerations=seenGenerations.size();
+        assertTrue(historicalEventGenerations>=2,
+                "cold snapshot and late SCIP reindex must each emit readiness: "+seenGenerations);
         assertEquals(List.of("TEXT","EMBEDDINGS","SYMBOLS","CONTRACTS"),stages);
         var tracked=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"pullNumber",11)));
         assertEquals("SIGNED_PROVIDER_EVENT",tracked.path("revisionOrigin").asText());

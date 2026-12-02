@@ -61,6 +61,26 @@ public final class OutboundUrlGuard {
         return uri;
     }
 
+    /**
+     * Validates an HTTPS path URL with {@link #requireAllowlistedHttps}, then attaches an
+     * application-controlled query string. Callers must never pass operator-supplied raw query text.
+     */
+    public static URI requireAllowlistedHttpsWithQuery(String pathUrl, String query,
+            Collection<String> allowedHosts, NameResolver resolver) {
+        URI base = requireAllowlistedHttps(pathUrl, allowedHosts, resolver);
+        if (query == null || query.isBlank()) {
+            return base;
+        }
+        if (query.indexOf('#') >= 0) {
+            throw new IllegalArgumentException("URL query must not contain a fragment separator");
+        }
+        try {
+            return new URI(base.getScheme(), base.getAuthority(), base.getPath(), query, null);
+        } catch (java.net.URISyntaxException invalid) {
+            throw new IllegalArgumentException("invalid or disallowed URL", invalid);
+        }
+    }
+
     /** Resolves {@code host} and rejects any private, loopback, link-local, or metadata address. */
     public static void rejectPrivateResolvedAddresses(String host) {
         rejectPrivateResolvedAddresses(host, DEFAULT_RESOLVER);
