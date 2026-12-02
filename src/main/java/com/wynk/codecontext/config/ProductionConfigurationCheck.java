@@ -25,6 +25,10 @@ public class ProductionConfigurationCheck {
                 if(p.mcpAllowedOrigins()==null||p.mcpAllowedOrigins().contains("*")||p.mcpAllowedOrigins().isBlank())throw new IllegalStateException("MCP_ALLOWED_ORIGINS must be an explicit exact allowlist");
                 for(String origin:p.mcpAllowedOrigins().split(",")){String value=origin.strip();if(!value.startsWith("https://")&&!value.matches("http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?"))throw new IllegalStateException("production MCP origins must use HTTPS (except loopback)");}
                 if(env.getProperty("spring.datasource.password")==null||env.getProperty("spring.datasource.password").contains("change_me"))throw new IllegalStateException("DATABASE_PASSWORD must be set in production");
+                String kotlinIsolation=env.getProperty("code-context.kotlin-compiler-isolation",
+                        env.getProperty("KOTLIN_COMPILER_ISOLATION","required"));
+                if(!"required".equalsIgnoreCase(kotlinIsolation)&&!"docker".equalsIgnoreCase(kotlinIsolation))
+                    throw new IllegalStateException("production kotlin-compiler-isolation must be required or docker; process is not OS-level isolation");
             }
         };
     }

@@ -55,6 +55,12 @@ code-context:
   max-chunk-chars: ${MAX_CHUNK_CHARS:6000}
   max-index-concurrency: ${MAX_INDEX_CONCURRENCY:2}
   git-timeout-seconds: ${GIT_TIMEOUT_SECONDS:300}
+  # process = local/tests only (scrubbed subprocess, not OS isolation).
+  # docker/required refuse unsafe in-process fallback when container isolation is unavailable.
+  kotlin-compiler-isolation: ${KOTLIN_COMPILER_ISOLATION:process}
+  scip-producer-mode: ${SCIP_PRODUCER_MODE:external}
+  scip-inbox: ${SCIP_INBOX:}
+  scip-request-outbox: ${SCIP_REQUEST_OUTBOX:}
   zoekt:
     indexer: ${ZOEKT_INDEXER:zoekt-git-index}
     cleaner: ${ZOEKT_CLEANER:zoekt-local-sync}
@@ -77,3 +83,4 @@ code-context:
   admin-api-keys: ${ADMIN_API_KEYS}
   webhook-secret: ${WEBHOOK_SECRET}
   git-access-token: ${GIT_ACCESS_TOKEN:}
+  kotlin-compiler-isolation: ${KOTLIN_COMPILER_ISOLATION:required}

@@ -50,6 +50,8 @@ public class IndexingService {
     private static final Pattern IMPORT = Pattern.compile("(?m)^\\s*import\\s+([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+)\\s*;?");
     @org.springframework.beans.factory.annotation.Value("${code-context.scip-inbox:}")
     private String scipInbox;
+    @org.springframework.beans.factory.annotation.Value("${code-context.kotlin-compiler-isolation:process}")
+    private String kotlinCompilerIsolation;
 
     private final JdbcTemplate jdbc; private final RepositoryStore repos; private final GitRepositoryManager git;
     private final CodeContextProperties props; private final EmbeddingModel embeddings; private final ZoektIndexer zoekt;
@@ -556,7 +558,9 @@ ON CONFLICT DO NOTHING
                         .map(f->snapshot.resolve(f.path())).toList();
                 var compilationJars=new ArrayList<Path>(cp==null?List.of():cp.jars());
                 for(String dependency:visible)if(kotlinJars.containsKey(dependency))compilationJars.add(kotlinJars.get(dependency));
-                var result=new com.wynk.codecontext.port.contract.source.KotlinJvmSemanticAnalyzer()
+                var result=new com.wynk.codecontext.port.contract.source.KotlinJvmSemanticAnalyzer(
+                        System.getenv().getOrDefault("KOTLIN_COMPILER","kotlinc"),
+                        com.wynk.codecontext.port.contract.source.KotlinJvmSemanticAnalyzer.isolationMode(kotlinCompilerIsolation))
                         .analyze(snapshot,sources,compilationJars,Files.createTempDirectory(snapshot,"kotlin-output-"));
                 for(var source:sources)if(source.toString().endsWith(".kt"))
                     jdbc.update("INSERT INTO semantic_call_sites(repository_id,generation_id,commit_sha,file_path,start_line,end_line,invocation,resolution_status,evidence,confidence,extractor_version) VALUES(?,?,?,?,1,1,?,'INCOMPLETE',?,0,'kotlin-compiler-jvm')",

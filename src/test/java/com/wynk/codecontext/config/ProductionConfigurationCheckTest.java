@@ -22,6 +22,9 @@ class ProductionConfigurationCheckTest {
         environment.withProperty("MCP_JWT_ISSUER","https://issuer.example")
                 .withProperty("MCP_JWT_AUDIENCE","code-context")
                 .withProperty("MCP_JWT_PUBLIC_JWKS_FILE","/run/secrets/mcp-public-jwks.json");
+        environment.withProperty("code-context.kotlin-compiler-isolation","process");
+        assertThrows(IllegalStateException.class,()->guard.productionSettings(environment,properties).run(new org.springframework.boot.DefaultApplicationArguments(new String[0])));
+        environment.withProperty("code-context.kotlin-compiler-isolation","required");
         assertDoesNotThrow(()->guard.productionSettings(environment,properties).run(new org.springframework.boot.DefaultApplicationArguments(new String[0])));
     }
     @Test
