@@ -1,6 +1,6 @@
 ## Continuation checkpoint — 2026-12-02 (Cursor)
 
-Local branch `codex/production-context-evolution` continues from Codex HEAD `5eb3600` through local checkpoint `1815782` and follow-on merge-result work. Hosted CI evidence remains the green `c078117` baseline and does not cover this continuation. Schema is V28.
+Local branch `codex/production-context-evolution` continues from Codex HEAD `5eb3600` through local checkpoints `1815782`, `6a8bc19` and `4ff0d8e`. Hosted CI evidence remains the green `c078117` baseline and does not cover this continuation. Schema is V28.
 
 | Requirement | Current evidence and remaining coverage |
 |---|---|
@@ -9,9 +9,9 @@ Local branch `codex/production-context-evolution` continues from Codex HEAD `5eb
 | PR context / impact | Omitting `consumerCommits` auto-discovers authorized consumers at published default-branch revisions (`revisionPolicy=PUBLISHED_DEFAULT_BRANCH`). Explicit consumer SHAs remain deterministic overrides. V28 records provider `merge_commit_sha` on closed+merged PRs, enqueues an isolated merge-result snapshot, and `pr_context` reports readiness without substituting another commit. Deeper multi-hop and service IT for merge-result remain open. |
 | Contracts | oasdiff path materializes repository-relative split OpenAPI specs from exact commits with path-escape/SSRF/cycle rejection. Schema Registry evidence adds non-mutating BACKWARD/FORWARD/FULL(+transitive) evaluations while keeping live policy distinct from historical policy. Live registry/Collector certification remains external. |
 | Runtime | V27 durable `runtime_ingestion_checkpoints` plus scheduled Prometheus range ingestion when URL/hosts/environment are configured. Existing Python importer retained. Live Collector verification remains open. |
-| MCP / ops | SCIP request status endpoint added. MCP guide updated for bearer auth, automated SCIP, auto consumers, split OpenAPI and registry evaluation. Analyzer OS isolation, PITR, representative load and hosted CI of this SHA remain open. |
+| MCP / ops | SCIP request status endpoint added. MCP guide updated for bearer auth, automated SCIP, auto consumers, split OpenAPI and registry evaluation. Isolated Kotlin Docker runner script added; in-process Kotlin still uses scrubbed env/heap/time bounds. PITR cross-store drill script added for operator-restored instances. Representative load and hosted CI of this SHA remain open. Cluster smoke and measured WAL RPO/RTO remain external. |
 
-Focused unit tests for SCIP/OpenAPI passed under Temurin 21. Full Java 21 regression and real-service acceptance for this continuation are outstanding. **Production decision: NO-GO.** Push of this branch is not authorized.
+Focused unit tests for SCIP/OpenAPI passed under Temurin 21. Full Java 21 regression and real-service acceptance for this continuation are outstanding. **Production decision: NO-GO.** Push of this branch is not authorized; authorize push to obtain hosted CI for `4ff0d8e`.
 
 ## Continuation checkpoint — 2026-12-02
 
