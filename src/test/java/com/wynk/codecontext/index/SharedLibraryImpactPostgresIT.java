@@ -2145,6 +2145,17 @@ FROM semantic_call_sites WHERE id=?
         arguments.put("get_neighbors",Map.of("repository","Fixture/consumer-service-a","symbol","ConsumerA"));
         arguments.put("semantic_search",Map.of("query","money conversion","repository","Fixture/common-library","limit",10));
         arguments.put("impact_analysis",Map.of("contract","common-library","repository","Fixture/common-library"));
+        String beforeCommit="a".repeat(40),afterCommit="b".repeat(40);
+        arguments.put("search",Map.of("query","Money","repository","Fixture/common-library"));
+        arguments.put("read",Map.of("repository","Fixture/common-library","path","src/main/java/org/acme/Money.java","startLine",1,"endLine",5));
+        arguments.put("symbol",Map.of("symbol","Money","repository","Fixture/common-library"));
+        arguments.put("neighbors",Map.of("repository","Fixture/consumer-service-a","symbol","ConsumerA"));
+        arguments.put("history",Map.of("repository","Fixture/common-library","path","src/main/java/org/acme/Money.java"));
+        arguments.put("contract_diff",Map.of("repository","Fixture/common-library","beforeCommit",beforeCommit,"afterCommit",afterCommit));
+        arguments.put("pr_context",Map.of("repository","Fixture/common-library","baseCommit",beforeCommit,"headCommit",afterCommit));
+        arguments.put("incident_context",Map.of("repository","Fixture/common-library","service","common-library","environment","production",
+                "asOf",Instant.now().toString(),"lookbackHours",1));
+        arguments.put("impact",Map.of("repository","Fixture/common-library","baseCommit",beforeCommit,"headCommit",afterCommit));
         int id=1001;
         for(var entry:arguments.entrySet()) {
             var response=post(client,endpoint,isolatedSession,Map.of("jsonrpc","2.0","id",id++,"method","tools/call","params",Map.of("name",entry.getKey(),"arguments",entry.getValue())),key);

@@ -59,25 +59,38 @@ name="${EXPECTED_REPO_KEY#*/}"
 
 psql --no-password "$TARGET" -v ON_ERROR_STOP=1 \
   -v flyway="$EXPECTED_FLYWAY" -v owner="$owner" -v name="$name" -v commit="$EXPECTED_COMMIT" <<'SQL'
-SELECT CASE WHEN max(installed_rank) FILTER (WHERE success) IS NULL THEN 1/0 ELSE 1 END
-FROM flyway_schema_history;
+CREATE TEMP TABLE pitr_drill_expected(flyway text, owner text, name text, commit_sha text);
+INSERT INTO pitr_drill_expected(flyway, owner, name, commit_sha)
+VALUES (:'flyway', :'owner', :'name', :'commit');
 DO $$
 DECLARE
   latest text;
   generation uuid;
+  successful_ranks int;
+  expected_flyway text;
+  expected_owner text;
+  expected_name text;
+  expected_commit text;
 BEGIN
+  SELECT e.flyway, e.owner, e.name, e.commit_sha
+    INTO expected_flyway, expected_owner, expected_name, expected_commit
+  FROM pitr_drill_expected e;
+  SELECT count(*) INTO successful_ranks FROM flyway_schema_history WHERE success;
+  IF successful_ranks = 0 THEN
+    RAISE EXCEPTION 'no successful flyway migrations after restore';
+  END IF;
   SELECT version INTO latest FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1;
-  IF latest IS DISTINCT FROM :'flyway' THEN
-    RAISE EXCEPTION 'Flyway version % does not match expected %', latest, :'flyway';
+  IF latest IS DISTINCT FROM expected_flyway THEN
+    RAISE EXCEPTION 'Flyway version % does not match expected %', latest, expected_flyway;
   END IF;
   SELECT g.id INTO generation
   FROM repositories r
   JOIN index_generations g ON g.repository_id=r.id AND g.repository_revision=r.configuration_revision
-  WHERE r.owner=:'owner' AND r.name=:'name' AND r.enabled
-    AND g.commit_sha=:'commit' AND (g.published OR g.snapshot_ready)
+  WHERE r.owner=expected_owner AND r.name=expected_name AND r.enabled
+    AND g.commit_sha=expected_commit AND (g.published OR g.snapshot_ready)
   ORDER BY g.generation DESC LIMIT 1;
   IF generation IS NULL THEN
-    RAISE EXCEPTION 'expected commit % for %/% is not published or snapshot-ready', :'commit', :'owner', :'name';
+    RAISE EXCEPTION 'expected commit % for %/% is not published or snapshot-ready', expected_commit, expected_owner, expected_name;
   END IF;
 END $$;
 SQL

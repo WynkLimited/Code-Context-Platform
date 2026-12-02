@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Local MCP tool round-trip latency probe (stdlib only). NOT production acceptance evidence.
+
+Uses the same Streamable HTTP + X-API-Key handshake as scripts/examples/mcp-context.py.
+Calls use safe fixture arguments; tool-level errors or incomplete results still count as
+round trips but are reported separately and never as success. Auth failure aborts (exit 2).
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+CANONICAL = ["search", "read", "symbol", "neighbors", "semantic_search",
+             "history", "contract_diff", "pr_context", "incident_context", "impact"]
+# Legacy names registered by CodeContextTools (McpToolConfigurationTest lists five).
+LEGACY = ["search_code", "read_file", "find_symbol", "get_neighbors", "impact_analysis"]
+SHA = "0" * 40
+
+
+class AuthError(RuntimeError):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # never forward the API key to another host
+
+
+def fixture_args(repo):
+    return {
+        "search": {"query": "class", "repository": repo},
+        "read": {"repository": repo, "path": "README.md", "startLine": 1, "endLine": 20},
+        "symbol": {"symbol": "Main", "repository": repo},
+        "neighbors": {"repository": repo, "symbol": "Main"},
+        "semantic_search": {"query": "money conversion", "repository": repo, "limit": 3},
+        "history": {"repository": repo, "limit": 5},
+        "contract_diff": {"repository": repo, "beforeCommit": SHA, "afterCommit": SHA},
+        "pr_context": {"repository": repo, "baseCommit": SHA, "headCommit": SHA},
+        "incident_context": {"repository": repo, "service": "probe", "environment": "local",
+                             "asOf": "2026-01-01T00:00:00Z"},
+        "impact": {"repository": repo},
+        "search_code": {"query": "class"},
+        "read_file": {"repository": repo, "path": "README.md", "startLine": 1, "endLine": 20},
+        "find_symbol": {"symbol": "Main", "repository": repo},
+        "get_neighbors": {"repository": repo, "symbol": "Main"},
+        "impact_analysis": {"contract": "probe", "repository": repo},
+    }
+
+
+class Client:
+    def __init__(self, url, key, timeout):
+        self.url, self.timeout, self.next_id = url, timeout, 1
+        self.headers = {"Accept": "application/json, text/event-stream",
+                        "Content-Type": "application/json", "X-API-Key": key}
+        self.opener = urllib.request.build_opener(NoRedirect())
+        init, hdrs = self.rpc("initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "latency-probe", "version": "1"}})
+        if "error" in init or "protocolVersion" not in init.get("result", {}):
+            raise RuntimeError(f"initialize failed: {json.dumps(init)[:300]}")
+        self.headers["MCP-Protocol-Version"] = init["result"]["protocolVersion"]
+        if hdrs.get("Mcp-Session-Id"):
+            self.headers["Mcp-Session-Id"] = hdrs["Mcp-Session-Id"]
+        self.rpc("notifications/initialized", notify=True)
+
+    def rpc(self, method, params=None, notify=False):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        rid = None
+        if not notify:
+            rid = self.next_id
+            self.next_id += 1
+            msg["id"] = rid
+        req = urllib.request.Request(self.url, json.dumps(msg).encode(), self.headers, method="POST")
+        try:
+            with self.opener.open(req, timeout=self.timeout) as resp:
+                if notify:
+                    return None, resp.headers
+                if resp.headers.get_content_type() == "text/event-stream":
+                    buf = []
+                    for raw in resp:
+                        line = raw.decode().rstrip("\r\n")
+                        if line.startswith("data:"):
+                            buf.append(line[5:].lstrip(" "))
+                        elif not line and buf:
+                            payload = json.loads("\n".join(buf))
+                            if payload.get("id") == rid:
+                                return payload, resp.headers
+                            buf.clear()
+                    raise RuntimeError("stream closed before response")
+                return json.load(resp), resp.headers
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403) or 300 <= e.code < 400:
+                raise AuthError(f"HTTP {e.code} from MCP endpoint (auth/redirect); aborting") from None
+            raise RuntimeError(f"HTTP {e.code}") from None
+
+    def call(self, name, args):
+        """Returns (ms, status) where status is ok | incomplete | error."""
+        t0 = time.perf_counter()
+        try:
+            payload, _ = self.rpc("tools/call", {"name": name, "arguments": args})
+            status = classify(payload)
+        except AuthError:
+            raise
+        except Exception:  # timeout, network, HTTP 5xx, malformed body
+            status = "error"
+        return (time.perf_counter() - t0) * 1000.0, status
+
+
+def classify(payload):
+    if "error" in payload:
+        return "error"
+    result = payload.get("result", {})
+    if result.get("isError"):
+        return "error"
+    text = json.dumps(result.get("structuredContent", result.get("content", ""))).lower()
+    if "incomplete" in text or "partial" in text or "unavailable" in text:
+        return "incomplete"
+    return "ok"
+
+
+def pct(sorted_vals, p):
+    if not sorted_vals:
+        return float("nan")
+    return sorted_vals[max(0, math.ceil(p / 100 * len(sorted_vals)) - 1)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--url", default="http://localhost:8080/mcp", help="MCP base URL")
+    ap.add_argument("--api-key", default=os.environ.get("CCP_API_KEY"),
+                    help="X-API-Key (prefer env CCP_API_KEY)")
+    ap.add_argument("--repositories", default="Fixture/common-library",
+                    help="comma-separated owner/name list; tools rotate through it")
+    ap.add_argument("-n", "--calls", type=int, default=24, help="sequential calls per canonical tool")
+    ap.add_argument("--timeout", type=float, default=20.0)
+    ap.add_argument("--dry-run", action="store_true", help="print plan only; no network")
+    a = ap.parse_args()
+    repos = [r.strip() for r in a.repositories.split(",") if r.strip()]
+    if not repos or a.calls < 1:
+        ap.error("need at least one repository and --calls >= 1")
+
+    if a.dry_run:
+        print(f"[dry-run] url={a.url} repos={repos} calls/tool={a.calls}")
+        for t in CANONICAL:
+            print(f"  {t} x{a.calls} args={json.dumps(fixture_args(repos[0])[t])}")
+        for t in LEGACY:
+            print(f"  {t} x1 (presence)")
+        return 0
+    if not a.api_key:
+        ap.error("API key required: set CCP_API_KEY or pass --api-key")
+
+    try:
+        client = Client(a.url, a.api_key, a.timeout)
+        samples = {t: [] for t in CANONICAL}
+        counts = {"ok": 0, "incomplete": 0, "error": 0}
+        for tool in CANONICAL:
+            for i in range(a.calls):
+                ms, status = client.call(tool, fixture_args(repos[i % len(repos)])[tool])
+                samples[tool].append((ms, status))
+                counts[status] += 1
+        legacy = {}
+        for tool in LEGACY:
+            _, status = client.call(tool, fixture_args(repos[0])[tool])
+            legacy[tool] = status
+    except AuthError as e:
+        print(f"FAIL (auth): {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"FAIL: {e}", file=sys.stderr)
+        return 1
+
+    print(f"{'tool':<18}{'n':>4}{'p50':>9}{'p95':>9}{'p99':>9}{'err':>5}{'inc':>5}  (ms)")
+    for tool in CANONICAL:
+        vals = sorted(ms for ms, _ in samples[tool])
+        st = [s for _, s in samples[tool]]
+        print(f"{tool:<18}{len(vals):>4}{pct(vals, 50):>9.1f}{pct(vals, 95):>9.1f}"
+              f"{pct(vals, 99):>9.1f}{st.count('error'):>5}{st.count('incomplete'):>5}")
+    total = sum(counts.values())
+    print(f"\noverall: calls={total} error_rate={counts['error'] / total:.1%} "
+          f"incomplete_rate={counts['incomplete'] / total:.1%}")
+    print("legacy presence (1 call each; 'error' includes tool-level errors, not only absence):")
+    for tool, status in legacy.items():
+        print(f"  {tool:<16}{status}")
+    print("Local probe only; not production acceptance evidence.")
+    return 1 if counts["error"] == total else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,3 +1,16 @@
+## Continuation checkpoint — 2026-12-02 (Cursor verification, continued)
+
+Local/remote working toward green after `e511a30`. Schema V28.
+
+- Non-IT Surefire (unsandboxed): **84 classes, 382 passed, 0 failed/0 error/0 skipped**. Default Surefire excludes `*IT` / `*PostgresIT` (Spring Boot parent); `postgres-integration` profile includes `**/*IT.java`.
+- CI `e511a30` https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46872043787: merge-result fence + canonical `impact` asserts fixed prior SharedLibrary failures; new race on SCIP outbox descriptor (`trusted CI producers must receive a durable request descriptor`) — fixed by synchronous outbox publish in `ScipGenerationCoordinator.request`.
+- ACL matrix: `verifyOtherTeamIsolation` now covers all ten canonical tools plus five legacy names.
+- Disposable WAL PITR: restore-to-target proved (`before-target` retained, post-target mutation excluded); `scripts/pitr-restore-drill.sh` repaired (planner-folded `1/0` and `:'var'` inside `DO $$`) and passed against restored Flyway V28 fixture. Post-restore authenticated MCP against full app stack remains operator-dependent.
+- Real oasdiff 1.41.0 split-spec probe: compatible optional-property change clean; path removal reported as breaking. Disposable Schema Registry compatibility probe (non-mutating) OK.
+- Latency probe: `scripts/mcp-tool-latency-probe.py` (dry-run verified); representative live p95 still pending against acceptance stack.
+
+**Production decision: NO-GO** until exact-SHA CI green after SCIP outbox sync publish.
+
 ## Continuation checkpoint — 2026-12-02 (Cursor verification)
 
 Local/remote `codex/production-context-evolution` at `82621c7` plus follow-up for remaining IT assertions. Schema V28. Non-IT Surefire: **84 classes, 382 passed, 0/0/0**.

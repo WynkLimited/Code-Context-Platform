@@ -15,6 +15,12 @@
 | SharedLibraryImpactPostgresIT (fixture set) | GitHub Actions CI services | Functional pass; not a capacity study |
 | Unit suite (~226 tests) | Local Temurin 21 | Pass; not latency evidence |
 
+## Local probe
+
+`CCP_API_KEY=... python3 scripts/mcp-tool-latency-probe.py --url http://localhost:8080/mcp --repositories Fixture/common-library -n 24` (add `--dry-run` to print the plan without network calls).
+
+Reports per-tool p50/p95/p99 plus error/incomplete rates over sequential calls with fixture arguments, and exits non-zero on auth failure. Output is a local smoke measurement only, not production acceptance evidence.
+
 ## Remaining work
 
 1. Define fixture corpus size (LOC / repos) matching pilot  

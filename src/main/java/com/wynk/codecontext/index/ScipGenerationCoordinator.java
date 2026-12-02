@@ -63,7 +63,7 @@ public class ScipGenerationCoordinator {
         }
         String sha = commit.toLowerCase(Locale.ROOT);
         String producer = "isolated-worker".equals(producerMode) ? "ISOLATED_WORKER" : "EXTERNAL_CI";
-        return jdbc.queryForObject("""
+        UUID id = jdbc.queryForObject("""
             INSERT INTO scip_generation_requests(repository_id,commit_sha,trigger_job_id,producer,state)
             VALUES(?,?,?,?,'QUEUED')
             ON CONFLICT(repository_id,commit_sha) DO UPDATE
@@ -85,6 +85,16 @@ public class ScipGenerationCoordinator {
                   END
             RETURNING id
             """, UUID.class, repository, sha, triggerJob, producer);
+        // Publish the producer descriptor with the durable row so CI never waits on the poller race.
+        if (id != null && !requestOutbox.isBlank() && "EXTERNAL_CI".equals(producer)) {
+            try {
+                writeExternalRequest(Path.of(requestOutbox), json, repository, sha);
+            } catch (Exception failure) {
+                LOGGER.warn("scip.request.outbox_failed repository={} commit={} cause={}",
+                        repository, sha, AuditRedaction.redact(failure.toString()));
+            }
+        }
+        return id;
     }
 
     /** Mark a matching request ingested after a generation persists the artifact digest. */
