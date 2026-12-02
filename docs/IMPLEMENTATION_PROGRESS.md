@@ -1,18 +1,22 @@
 ## Continuation checkpoint — 2026-12-02 (Cursor verification)
 
-Local/remote branch `codex/production-context-evolution` HEAD advancing past `f13e06a` → `e24f51b` → `1b45924` with classpath SQL repair pending push. Schema V28. Unsandboxed Java 21 non-IT Surefire: **82 classes, 376 tests, 0 failures, 0 errors, 0 skipped**. Excluded IT classes (12): `ProductionDatabaseLeastPrivilegeIT`, `ApplicationReplicaConsistencyPostgresIT`, `ContractExtractionCachePostgresIT`, `GenerationRetentionPostgresIT`, `GraphifyPostgresIT`, `MavenRemoteModelIT`, `RepositoryLeaseProcessPostgresIT`, `SharedLibraryImpactPostgresIT`, `GitHubAppAccessPostgresIT`, `RepositoryLifecyclePostgresIT`, `RepositoryOnboardingPostgresIT`, `RepositoryRefreshPostgresIT`.
+Local branch `codex/production-context-evolution` repairing CI after `c3c8746`. Schema V28. Unsandboxed Java 21 non-IT Surefire: **84 classes, 382 tests, 0 failures, 0 errors, 0 skipped**. Default Surefire excludes `*IT` (12 IT classes run only under `postgres-integration`).
 
-CI `f13e06a` run https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46861875056 **failed**: indexing SQL used nonexistent `maven_module_classpaths.fingerprint` (column is `classpath_fingerprint`), cascading SharedLibrary/Graphify/replica IT failures. Fix applied in working tree / follow-up commit.
+CI `c3c8746` https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46864737718 **failed**. Root causes fixed in working tree:
+1. Empty Maven classpaths: `string_agg` SQL NULL → `Stream.findFirst()` NPE (lifecycle/snapshot/replica/Graphify first attempt).
+2. Semantic reuse dropped declaration-only symbols → false `AmountJavaPeer#peer()` removal (Kotlin impact 4 vs 3).
+3. Auto `impact` with unpublished historical base → enqueue isolated snapshot first.
+4. Job error storage now keeps `failure.toString()` when `getMessage()` is null; indexer logs full stack traces.
 
 | Requirement | Current evidence and remaining coverage |
 |---|---|
-| SCIP lifecycle | Durable request→outbox→late inbox→reindex path asserted in `servesAnIsolatedCommit…`. Golden occurrence classification precision/recall 1.0 (`ScipOccurrenceClassificationTest`). Kotlin SCIP unsupported. |
-| Incremental semantics | Unchanged Java peer files assert `SEMANTIC_REUSED`; edited files must not. Existing add/delete/rename/full-rebuild equivalence remains. |
-| PR / impact | Auto consumer discovery + merge-result snapshot assertions in SharedLibrary IT. |
-| Security | Production requires `kotlin-compiler-isolation=required\|docker`; analyzer returns `KOTLIN_OS_ISOLATION_UNAVAILABLE` instead of unsafe process fallback. |
-| Contracts / runtime / ops | Split OpenAPI compatible/breaking stub coverage; Schema Registry unavailable/ACL unit guards; runtime ingestion no-op when unset. PITR drill dry-run + disposable Docker PG assertion of drill SQL passed; host lacks native `psql`/`pg_basebackup` so true WAL archive RPO/RTO remains operator-dependent. Live Collector/registry and representative load remain open. |
+| SCIP lifecycle | Durable request→outbox→late inbox→reindex path asserted in `servesAnIsolatedCommit…`. Golden occurrence classification precision/recall 1.0. Kotlin SCIP unsupported (compiler path retained). |
+| Incremental semantics | Reuse re-asserts declarations before call-site copy; unchanged peers keep `SEMANTIC_REUSED`. |
+| PR / impact | Auto consumer discovery + merge-result; historical base via snapshot. |
+| Security | Production `kotlin-compiler-isolation=required\|docker`; incomplete when isolation unavailable. Explore gap: host `psql`/`pg_basebackup` absent; full ten-tool wrong-audience matrix still thin. |
+| Contracts / runtime / ops | Split OpenAPI stub + compatible/breaking exits; Schema Registry + runtime unit guards. Live Collector/registry and representative load remain open. PITR drill dry-run only without host WAL tools. |
 
-**Production decision: NO-GO** until exact-SHA CI green for the classpath SQL repair and remaining acceptance.
+**Production decision: NO-GO** until exact-SHA hosted CI green for this repair.
 
 ## Continuation checkpoint — 2026-12-02
 

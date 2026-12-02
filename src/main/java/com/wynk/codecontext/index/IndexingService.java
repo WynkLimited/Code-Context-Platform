@@ -51,7 +51,7 @@ public class IndexingService {
     @org.springframework.beans.factory.annotation.Value("${code-context.scip-inbox:}")
     private String scipInbox;
     @org.springframework.beans.factory.annotation.Value("${code-context.kotlin-compiler-isolation:process}")
-    private String kotlinCompilerIsolation;
+    private String kotlinCompilerIsolation="process";
 
     private final JdbcTemplate jdbc; private final RepositoryStore repos; private final GitRepositoryManager git;
     private final CodeContextProperties props; private final EmbeddingModel embeddings; private final ZoektIndexer zoekt;
@@ -296,10 +296,11 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                 graphify.buildAndPersist(repo,gen,sha,repositorySnapshot.revision(),graphifyBaseline,files);
             }
             var kotlinAbi=buildAndPersistSemanticCallSites(repo,gen,files,sha,previous);
+            // Empty module sets yield a single SQL NULL from string_agg; findFirst must tolerate it.
             String dependencyFingerprint=jdbc.query("""
                 SELECT string_agg(module_path||':'||coalesce(classpath_fingerprint,''),',' ORDER BY module_path)
                 FROM maven_module_classpaths WHERE generation_id=?
-                """,(rs,n)->rs.getString(1),gen).stream().findFirst().orElse(null);
+                """,(rs,n)->rs.getString(1),gen).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
             if(scip!=null) {
                 scip.persist(jdbc,repo.id(),gen,sha,files);
                 String scipDeps=scip.dependencyFingerprint()==null?dependencyFingerprint:scip.dependencyFingerprint();
@@ -342,7 +343,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
         } catch(Exception e) {
             String sqlDiagnostics = sqlDiagnosticChain(e);
             if (!sqlDiagnostics.isBlank()) LOGGER.error("Database failure while indexing job {}: {}", jobId, AuditRedaction.redact(sqlDiagnostics));
-            else LOGGER.error("index.job.attempt.failed cause={}",e.getClass().getName());
+            else LOGGER.error("index.job.attempt.failed cause={}",e.toString(),e);
             retryJob(jobId,job,e);
         }
     }
@@ -439,7 +440,9 @@ WHERE job.id=? AND job.state='RUNNING' AND job.attempt=? AND EXISTS(
     }
     void retryAttempt(UUID jobId,int attempt,Exception failure) {
         int retryDelay=Math.min(300,5*(1<<Math.max(0,attempt-1)));
-        int changed=jdbc.update("UPDATE index_jobs SET state=CASE WHEN attempt>=3 THEN 'FAILED' ELSE 'QUEUED' END,error=?,available_at=now()+(? * interval '1 second'),updated_at=now() WHERE id=? AND state='RUNNING' AND attempt=?",truncate(AuditRedaction.redact(failure.getMessage())),retryDelay,jobId,attempt);
+        String detail=failure.getMessage();
+        if(detail==null||detail.isBlank())detail=failure.toString();
+        int changed=jdbc.update("UPDATE index_jobs SET state=CASE WHEN attempt>=3 THEN 'FAILED' ELSE 'QUEUED' END,error=?,available_at=now()+(? * interval '1 second'),updated_at=now() WHERE id=? AND state='RUNNING' AND attempt=?",truncate(AuditRedaction.redact(detail)),retryDelay,jobId,attempt);
         if(changed==1&&attempt>=3) metrics.indexFailed();
     }
     @PreDestroy public void stopWorkers(){workers.shutdownNow();}
@@ -589,14 +592,16 @@ ON CONFLICT DO NOTHING
                 var moduleCp=mavenResult.modules().stream().filter(m->m.modulePath().equals(module)).findFirst().orElse(null);
                 String classpathFingerprint=moduleCp==null?"none":moduleCp.fingerprint();
                 String analyzerVersion="javaparser-symbol-solver-3.27.1";
-                if(reuseJavaSemanticFile(repo,previous,generation,commit,file,classpathFingerprint,analyzerVersion))continue;
                 Path source=snapshot.resolve(file.path()).normalize();
                 List<Path> jars=new ArrayList<>(moduleCp==null?List.of():moduleCp.jars());
                 for(String visible:MavenSourceLayout.visibleModules(module,mavenResult.modules()))if(kotlinJars.containsKey(visible))jars.add(kotlinJars.get(visible));
                 List<Path> moduleRoots=MavenSourceLayout.sourceRoots(snapshot,module,roots,mavenResult.modules());
                 if(moduleRoots.isEmpty())moduleRoots=List.of(snapshot);
+                // Declarations are not always call-site endpoints. Reuse must still re-assert them so unchanged
+                // exported methods are not dropped and then falsely reported as removals.
                 for(var declaration:com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.declaredMethods(source,moduleRoots,jars))
                     ensureSemanticSymbol(repo,generation,commit,declaration.declaringType()+"#"+declaration.signature(),declaration.declaringType(),declaration.signature(),declaration.kind(),"RESOLVED");
+                if(reuseJavaSemanticFile(repo,previous,generation,commit,file,classpathFingerprint,analyzerVersion))continue;
                 var result=com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.analyze(source,moduleRoots,jars);
                 if(!result.parseComplete()){
                     jdbc.update("INSERT INTO semantic_call_sites(repository_id,generation_id,commit_sha,file_path,caller_class,caller_method,start_line,end_line,invocation,resolution_status,evidence,confidence,extractor_version) VALUES(?,?,?,?,NULL,NULL,1,1,?,'INCOMPLETE',?,0,'javaparser-symbol-solver-3.27.1')",

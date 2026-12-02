@@ -142,6 +142,7 @@ public final class JavaSemanticCallSiteAnalyzer {
                     ||type instanceof com.github.javaparser.symbolsolver.javassistmodel.JavassistRecordDeclaration;
             String origin=jar?"JAR":type.toAst().isPresent()?"SOURCE":"RUNTIME";
             String pkg=method.getPackageName();
+            if(pkg==null)pkg="";
             String binary=(pkg.isBlank()?"":pkg+".")+method.getClassName().replace('.','$');
             return new CallSite(expression,startLine,endLine,callerClass,callerMethod,resolutionStatus,declaringType,signature,
                     parameterTypes,returnType,evidence+"; declarationOrigin="+origin+"; binaryClass="+binary,origin,binary);

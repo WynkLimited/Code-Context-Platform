@@ -367,19 +367,22 @@ class SharedLibraryImpactPostgresIT {
         assertTrue(jdbc.queryForObject("SELECT count(*) FROM maven_module_dependencies WHERE generation_id IN (SELECT generation_id FROM maven_module_classpaths WHERE repository_id=?) AND artifact_id='common-library' AND version IN ('1.0','2.0')", Integer.class, consumerA) > 0);
 
         String providerV2Commit=repositories.currentCommit(provider).orElseThrow();
-        var autoImpact=structuredToolPayload(new LifecycleMcp(API_KEY).tool("impact",Map.of(
-                "repository","Fixture/common-library","baseCommit",providerV1Commit,"headCommit",providerV2Commit)));
-        assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",autoImpact.path("consumerScope").asText(),autoImpact.toString());
-        assertEquals("PUBLISHED_DEFAULT_BRANCH",autoImpact.path("revisionPolicy").asText(),autoImpact.toString());
-        assertTrue(autoImpact.path("semanticMethodImpacts").size()>=2,autoImpact.toString());
-        assertTrue(autoImpact.path("resolvedConsumerRevisions").isArray(),autoImpact.toString());
-        assertFalse(autoImpact.path("resolvedConsumerRevisions").isEmpty(),autoImpact.toString());
         assertTrue(jdbc.queryForObject("SELECT count(*) FROM scip_generation_requests WHERE repository_id=? AND commit_sha=?",
                 Integer.class,provider,providerV2Commit)>0,"push indexing must enqueue a durable SCIP generation request");
+        // Historical base remains queryable through an isolated snapshot; unpublished generations are not default impact context.
+        awaitSucceeded(indexing.enqueueSnapshot(provider,providerV1Commit),"historical provider snapshot");
 
         JsonNode mcpResult = mcpImpactCall("Fixture/common-library");
         assertFalse(mcpResult.path("isError").asBoolean(false), mcpResult.toString());
         JsonNode payload = structuredToolPayload(mcpResult);
+        assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",payload.path("consumerScope").asText(),payload.toString());
+        assertEquals("PUBLISHED_DEFAULT_BRANCH",payload.path("revisionPolicy").asText(),payload.toString());
+        assertTrue(payload.path("resolvedConsumerRevisions").isArray(),payload.toString());
+        assertFalse(payload.path("resolvedConsumerRevisions").isEmpty(),payload.toString());
+        var autoImpact=structuredToolPayload(new LifecycleMcp(API_KEY).tool("impact",Map.of(
+                "repository","Fixture/common-library","baseCommit",providerV1Commit,"headCommit",providerV2Commit)));
+        assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",autoImpact.path("consumerScope").asText(),autoImpact.toString());
+        assertTrue(autoImpact.path("semanticMethodImpacts").size()>=2,autoImpact.toString());
         JsonNode proposed = mcpImpactCallWithProposedChange(
                 "Fixture/common-library",
                 "org.acme.Money#convert(java.lang.String)",
