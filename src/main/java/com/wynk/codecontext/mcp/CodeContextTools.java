@@ -381,14 +381,32 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         if(pullNumber!=null) {
             if(pullNumber<1||baseCommit!=null||headCommit!=null)throw new IllegalArgumentException("select a pull request or both exact commits");
             var tracked=jdbc.queryForList("""
-                SELECT pr.base_commit,pr.head_commit,pr.merge_base,pr.state FROM snapshot_pull_requests pr
+                SELECT pr.base_commit,pr.head_commit,pr.merge_base,pr.merge_result_commit,pr.state FROM snapshot_pull_requests pr
                 JOIN repositories r ON r.id=pr.repository_id AND r.enabled AND r.configuration_revision=pr.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
                 WHERE r.id=? AND pr.pull_number=?
                 """,team(),repo.id(),pullNumber).stream().findFirst()
                     .orElseThrow(() -> new IllegalStateException("requested pull request is unavailable"));
-            if(!"OPEN".equals(tracked.get("state")))return java.util.Map.of(
-                    "repository",repo.key(),"pullNumber",pullNumber,"status",tracked.get("state"));
+            if(!"OPEN".equals(tracked.get("state"))) {
+                var closed=new java.util.LinkedHashMap<String,Object>();
+                closed.put("repository",repo.key());
+                closed.put("pullNumber",pullNumber);
+                closed.put("status",tracked.get("state"));
+                closed.put("baseCommit",tracked.get("base_commit"));
+                closed.put("headCommit",tracked.get("head_commit"));
+                closed.put("mergeBase",tracked.get("merge_base"));
+                closed.put("mergeResultCommit",tracked.get("merge_result_commit"));
+                if(tracked.get("merge_result_commit") instanceof String mergeResult) {
+                    var ready=repos.resolveGeneration(team(),repo.id(),mergeResult);
+                    closed.put("mergeResultSnapshot",ready.isEmpty()
+                            ?java.util.Map.of("status","NOT_READY","commit",mergeResult)
+                            :java.util.Map.of("status","READY","commit",ready.get().commit(),
+                                    "generation",ready.get().generation().toString()));
+                } else {
+                    closed.put("mergeResultSnapshot",java.util.Map.of("status","MERGE_RESULT_COMMIT_UNAVAILABLE"));
+                }
+                return closed;
+            }
             baseCommit=(String)tracked.get("base_commit");
             headCommit=(String)tracked.get("head_commit");
             knownMergeBase=(String)tracked.get("merge_base");

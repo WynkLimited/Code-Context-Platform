@@ -180,32 +180,55 @@ public class IndexWebhookController {
         try {updated=java.sql.Timestamp.from(Instant.parse(pull.path("updated_at").asText("")));}
         catch(DateTimeParseException invalid) {throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid pull request update time");}
         String state="closed".equals(action)?"CLOSED":"OPEN";
+        String mergeResult=null;
+        if("closed".equals(action)&&pull.path("merged").asBoolean(false)) {
+            String mergeCommit=pull.path("merge_commit_sha").asText("").toLowerCase(java.util.Locale.ROOT);
+            if(org.eclipse.jgit.lib.ObjectId.isId(mergeCommit))mergeResult=mergeCommit;
+        }
+        String recordedMerge=mergeResult;
         return transactions.execute(status -> {
             if(!appAccess.claim(delivery,"pull_request",hash))return Map.of("accepted",false,"duplicate",true);
             var config=jdbc.queryForList("SELECT configuration_revision FROM repositories WHERE id=? AND enabled FOR UPDATE",repo.id());
             if(config.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"repository not onboarded");
             long revision=((Number)config.getFirst().get("configuration_revision")).longValue();
             int changed=jdbc.update("""
-                INSERT INTO snapshot_pull_requests(repository_id,repository_revision,pull_number,base_commit,head_commit,state,provider_updated_at)
-                VALUES(?,?,?,?,?,?,?)
+                INSERT INTO snapshot_pull_requests(repository_id,repository_revision,pull_number,base_commit,head_commit,state,provider_updated_at,merge_result_commit)
+                VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(repository_id,repository_revision,pull_number) DO UPDATE
                   SET base_commit=excluded.base_commit,head_commit=excluded.head_commit,
                       state=CASE WHEN excluded.provider_updated_at= snapshot_pull_requests.provider_updated_at THEN 'AMBIGUOUS'
                                  ELSE excluded.state END,
-                      merge_base=NULL,provider_updated_at=excluded.provider_updated_at
+                      merge_base=CASE WHEN excluded.state='OPEN' THEN NULL ELSE snapshot_pull_requests.merge_base END,
+                      merge_result_commit=COALESCE(excluded.merge_result_commit,snapshot_pull_requests.merge_result_commit),
+                      provider_updated_at=excluded.provider_updated_at
                 WHERE excluded.provider_updated_at>snapshot_pull_requests.provider_updated_at
                    OR (excluded.provider_updated_at=snapshot_pull_requests.provider_updated_at
-                       AND (excluded.head_commit,excluded.base_commit,excluded.state)
-                         IS DISTINCT FROM (snapshot_pull_requests.head_commit,snapshot_pull_requests.base_commit,snapshot_pull_requests.state))
-                """,repo.id(),revision,number,base,head,state,updated);
+                       AND (excluded.head_commit,excluded.base_commit,excluded.state,excluded.merge_result_commit)
+                         IS DISTINCT FROM (snapshot_pull_requests.head_commit,snapshot_pull_requests.base_commit,
+                                           snapshot_pull_requests.state,snapshot_pull_requests.merge_result_commit))
+                """,repo.id(),revision,number,base,head,state,updated,recordedMerge);
             if(changed==0)return Map.of("accepted",false,"reason","pull request state already recorded or newer");
-            var current=jdbc.queryForObject("""
-                SELECT state FROM snapshot_pull_requests WHERE repository_id=? AND repository_revision=? AND pull_number=?
-                """,String.class,repo.id(),revision,number);
-            if(!"OPEN".equals(current))return Map.of("accepted",true,"state",current);
+            var current=jdbc.queryForMap("""
+                SELECT state,merge_result_commit FROM snapshot_pull_requests
+                WHERE repository_id=? AND repository_revision=? AND pull_number=?
+                """,repo.id(),revision,number);
+            String currentState=(String)current.get("state");
+            if(!"OPEN".equals(currentState)) {
+                var response=new java.util.LinkedHashMap<String,Object>();
+                response.put("accepted",true);response.put("state",currentState);
+                String mergeCommit=(String)current.get("merge_result_commit");
+                if(mergeCommit!=null) {
+                    response.put("mergeResultCommit",mergeCommit);
+                    response.put("mergeResultJobId",
+                            indexing.enqueuePullSnapshot(repo.id(),mergeCommit,number,"pull:"+delivery+":merge-result"));
+                } else if("CLOSED".equals(currentState)) {
+                    response.put("mergeResultStatus","MERGE_RESULT_COMMIT_UNAVAILABLE");
+                }
+                return response;
+            }
             var baseJob=indexing.enqueuePullSnapshot(repo.id(),base,number,"pull:"+delivery+":base");
             var headJob=base.equals(head)?baseJob:indexing.enqueuePullSnapshot(repo.id(),head,number,"pull:"+delivery+":head");
-            return Map.of("accepted",true,"state",current,"baseJobId",baseJob,"headJobId",headJob);
+            return Map.of("accepted",true,"state",currentState,"baseJobId",baseJob,"headJobId",headJob);
         });
     }
 

@@ -1,17 +1,17 @@
 ## Continuation checkpoint — 2026-12-02 (Cursor)
 
-Local branch `codex/production-context-evolution` continues from Codex HEAD `5eb3600`. Hosted CI evidence remains the green `c078117` baseline and does not cover this continuation. Schema is V27.
+Local branch `codex/production-context-evolution` continues from Codex HEAD `5eb3600` through local checkpoint `1815782` and follow-on merge-result work. Hosted CI evidence remains the green `c078117` baseline and does not cover this continuation. Schema is V28.
 
 | Requirement | Current evidence and remaining coverage |
 |---|---|
 | SCIP lifecycle | V26 durable `scip_generation_requests` enqueue on push/PR/snapshot/reference jobs. Request outbox descriptors target trusted CI producers; inbox poller marks READY and reindexes late/mismatched artifacts through existing `index_jobs`. Occurrence-to-call reconciliation merges SCIP refs into `semantic_call_*` without dropping AST edges. Kotlin SCIP stays unsupported (`UNSUPPORTED_RETAIN_COMPILER_ANALYSIS`). Unit coverage: symbol parse, request descriptor, OpenAPI bundle. Full service SCIP late-artifact IT and differential SCIP/AST accuracy remain open. |
 | Incremental semantics | Java files reuse prior `semantic_call_*` rows when source blob + analyzer version + Maven classpath fingerprint match (`semantic_file_fingerprints`). Dependency changes force reanalysis. Kotlin still recompiles modules. Incremental≡full rebuild equivalence under representative workloads remains open. |
-| PR context / impact | Omitting `consumerCommits` auto-discovers authorized consumers at published default-branch revisions (`revisionPolicy=PUBLISHED_DEFAULT_BRANCH`). Explicit consumer SHAs remain deterministic overrides. Merge-result snapshots and deeper multi-hop evidence still open. |
+| PR context / impact | Omitting `consumerCommits` auto-discovers authorized consumers at published default-branch revisions (`revisionPolicy=PUBLISHED_DEFAULT_BRANCH`). Explicit consumer SHAs remain deterministic overrides. V28 records provider `merge_commit_sha` on closed+merged PRs, enqueues an isolated merge-result snapshot, and `pr_context` reports readiness without substituting another commit. Deeper multi-hop and service IT for merge-result remain open. |
 | Contracts | oasdiff path materializes repository-relative split OpenAPI specs from exact commits with path-escape/SSRF/cycle rejection. Schema Registry evidence adds non-mutating BACKWARD/FORWARD/FULL(+transitive) evaluations while keeping live policy distinct from historical policy. Live registry/Collector certification remains external. |
 | Runtime | V27 durable `runtime_ingestion_checkpoints` plus scheduled Prometheus range ingestion when URL/hosts/environment are configured. Existing Python importer retained. Live Collector verification remains open. |
 | MCP / ops | SCIP request status endpoint added. MCP guide updated for bearer auth, automated SCIP, auto consumers, split OpenAPI and registry evaluation. Analyzer OS isolation, PITR, representative load and hosted CI of this SHA remain open. |
 
-Focused unit tests for SCIP/OpenAPI passed under Temurin 21. Full Java 21 regression and real-service acceptance for this continuation are outstanding. **Production decision: NO-GO.**
+Focused unit tests for SCIP/OpenAPI passed under Temurin 21. Full Java 21 regression and real-service acceptance for this continuation are outstanding. **Production decision: NO-GO.** Push of this branch is not authorized.
 
 ## Continuation checkpoint — 2026-12-02
 
