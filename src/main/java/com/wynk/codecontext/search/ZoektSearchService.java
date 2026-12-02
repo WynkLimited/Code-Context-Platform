@@ -56,7 +56,19 @@ public class ZoektSearchService {
         metrics.searchRequest();
         validateQuery(query);
         String team = authenticatedTeam();
-        List<RepositoryRecord> allowed = repositories.findAccessible(team);
+        return search(query, team, repositories.findAccessible(team), null);
+    }
+
+    public String search(String query, String repository, String commit) {
+        metrics.searchRequest();
+        validateQuery(query);
+        String team = authenticatedTeam();
+        var allowed = repositories.findAccessible(team).stream().filter(repo -> repo.key().equals(repository))
+                .findFirst().orElseThrow(() -> new SecurityException("repository not found or access denied"));
+        return search(query, team, List.of(allowed), commit);
+    }
+
+    private String search(String query, String team, List<RepositoryRecord> allowed, String requestedCommit) {
         if (allowed.size() > MAX_REPOSITORIES_PER_QUERY) {
             throw new IllegalStateException("search scope exceeds the configured repository limit");
         }
@@ -65,11 +77,19 @@ public class ZoektSearchService {
         var results = root.putArray("results");
         var errors = root.putArray("errors");
         for (RepositoryRecord repo : allowed) {
-            var generation = repositories.currentGeneration(repo.id());
-            var commit = repositories.currentCommit(repo.id());
-            if (generation.isEmpty() || commit.isEmpty()) continue;
+            var revision = repositories.resolveGeneration(team, repo.id(), requestedCommit);
+            if (revision.isEmpty()) {
+                if (requestedCommit != null) {
+                    var entry = errors.addObject();
+                    entry.put("repository", repo.key());
+                    entry.put("requestedCommit", requestedCommit);
+                    entry.put("status", "REVISION_UNAVAILABLE");
+                }
+                continue;
+            }
 
-            String generationName = repo.key() + "@" + generation.get();
+            String generationName = repo.key() + "@" + revision.get().generation();
+            String commit = revision.get().commit();
             String restrictedQuery = "(" + query + ") repo:^" + regexLiteral(generationName) + "$";
             try {
                 var request = java.util.Map.of("Q", restrictedQuery, "Opts", java.util.Map.of(
@@ -92,12 +112,12 @@ public class ZoektSearchService {
                         });
                 var entry = results.addObject();
                 entry.put("repository", repo.key());
-                entry.put("commit", commit.get());
+                entry.put("commit", commit);
                 entry.set("matches", response);
             } catch (Exception failure) {
                 var entry = errors.addObject();
                 entry.put("repository", repo.key());
-                entry.put("commit", commit.get());
+                entry.put("commit", commit);
                 entry.put("status", "UNAVAILABLE");
             }
         }

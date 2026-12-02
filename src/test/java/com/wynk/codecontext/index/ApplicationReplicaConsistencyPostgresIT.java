@@ -226,9 +226,13 @@ class ApplicationReplicaConsistencyPostgresIT {
             connection.protocol=initialized.path("result").path("protocolVersion").asText();assertFalse(connection.protocol.isBlank());assertNotNull(connection.session);
             connection.post(Map.of("jsonrpc","2.0","method","notifications/initialized"));
             var listed=connection.post(Map.of("jsonrpc","2.0","id",connection.sequence++,"method","tools/list"));
-            assertEquals(6,listed.path("result").path("tools").size(),listed.toString());
-            var names=new HashSet<String>();listed.path("result").path("tools").forEach(tool->names.add(tool.path("name").asText()));
-            assertEquals(Set.of("search_code","read_file","find_symbol","get_neighbors","semantic_search","impact_analysis"),names);
+            var registered=listed.path("result").path("tools");
+            var names=new HashSet<String>();
+            registered.forEach(tool -> names.add(tool.path("name").asText()));
+            var expected=Set.of("search","read","symbol","neighbors","semantic_search","impact",
+                    "history","contract_diff","pr_context","search_code","read_file","find_symbol","get_neighbors","impact_analysis");
+            assertEquals(expected.size(),registered.size(),listed.toString());
+            assertEquals(expected,names,listed.toString());
             return connection;
         }
         void read(String commit,String marker) throws Exception {

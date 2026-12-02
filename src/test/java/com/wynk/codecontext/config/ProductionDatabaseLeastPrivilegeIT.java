@@ -46,7 +46,7 @@ class ProductionDatabaseLeastPrivilegeIT {
                     .placeholders(Map.of("vectorDimensions", "1024"))
                     .load();
             var result = flyway.migrate();
-            assertEquals(21, result.migrationsExecuted, "runtime role must execute V1-V21");
+            assertEquals(22, result.migrationsExecuted, "runtime role must execute V1-V22");
 
             try (var runtimeConnection = DriverManager.getConnection(url, role, password);
                  var runtimeStatement = runtimeConnection.createStatement()) {
@@ -58,7 +58,7 @@ class ProductionDatabaseLeastPrivilegeIT {
                 }
                 try (var history = runtimeStatement.executeQuery("SELECT count(*) FROM " + schema + ".flyway_schema_history WHERE success")) {
                     assertTrue(history.next());
-                    assertEquals(21, history.getInt(1));
+                    assertEquals(22, history.getInt(1));
                 }
             }
             assertSharedBudget(url, role, password, schema);

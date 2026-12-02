@@ -157,13 +157,11 @@ class ZoektSearchServiceTest {
             @Override public List<RepositoryRecord> findAccessible(String team) {
                 return "team-a".equals(team) ? List.of(allowed) : List.of();
             }
-            @Override public Optional<UUID> currentGeneration(UUID repositoryId) {
-                assertEquals(REPOSITORY_ID, repositoryId);
-                return Optional.of(GENERATION_ID);
-            }
-            @Override public Optional<String> currentCommit(UUID repositoryId) {
-                assertEquals(REPOSITORY_ID, repositoryId);
-                return Optional.of(COMMIT);
+            @Override public Optional<GenerationRevision> resolveGeneration(String team, UUID repositoryId, String commit) {
+                assertEquals("team-a",team);
+                assertEquals(REPOSITORY_ID,repositoryId);
+                return commit == null || COMMIT.equals(commit)
+                        ? Optional.of(new GenerationRevision(GENERATION_ID,COMMIT)) : Optional.empty();
             }
         };
     }

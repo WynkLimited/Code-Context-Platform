@@ -30,12 +30,35 @@ public final class PostgresContractIndexStore {
         return rows.stream().findFirst().map(this::readIndex);
     }
 
+    public Optional<StoredIndex> atGeneration(UUID repository, UUID generation) {
+        return jdbc.query("""
+            SELECT g.id,g.repository_id,g.generation,g.commit_sha,r.owner,r.name,r.default_branch,
+                   m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
+            FROM index_generations g JOIN repositories r ON r.id=g.repository_id
+            JOIN contract_index_metadata m ON m.generation_id=g.id
+            WHERE g.repository_id=? AND g.id=? AND (g.snapshot_ready OR g.published)
+            """,this::header,repository,generation).stream().findFirst().map(this::readIndex);
+    }
+
+    public Optional<StoredIndex> isolatedSnapshot(UUID repositoryId, String sha, long configuration, String embeddingFingerprint) {
+        return jdbc.query("""
+            SELECT g.id,g.repository_id,g.generation,g.commit_sha,r.owner,r.name,r.default_branch,
+                   m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
+            FROM index_generations g JOIN repositories r ON r.id=g.repository_id
+            JOIN contract_index_metadata m ON m.generation_id=g.id
+            WHERE g.repository_id=? AND g.commit_sha=? AND g.repository_revision=?
+              AND g.embedding_fingerprint=? AND g.snapshot_ready
+            ORDER BY g.generation DESC LIMIT 1
+            """, this::header, repositoryId, sha, configuration, embeddingFingerprint)
+                .stream().findFirst().map(this::readIndex);
+    }
+
     /** Previous successful generation, excluding failed/unpublished attempts. */
     public Optional<StoredIndex> previousSuccessful(UUID repositoryId, int beforeGeneration) {
         List<Header> rows=jdbc.query("""
 SELECT g.id,g.repository_id,g.generation,g.commit_sha,r.owner,r.name,r.default_branch,m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
 FROM index_generations g JOIN repositories r ON r.id=g.repository_id JOIN contract_index_metadata m ON m.generation_id=g.id
-WHERE g.repository_id=? AND g.repository_revision=r.configuration_revision AND g.generation < ? AND EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id=g.repository_id AND j.generation_id=g.id AND j.commit_sha=g.commit_sha AND j.state='SUCCEEDED')
+WHERE g.repository_id=? AND g.repository_revision=r.configuration_revision AND NOT g.isolated_snapshot AND g.generation < ? AND EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id=g.repository_id AND j.generation_id=g.id AND j.commit_sha=g.commit_sha AND j.state='SUCCEEDED')
 ORDER BY g.generation DESC LIMIT 1
 """, this::header, repositoryId, beforeGeneration);
         return rows.stream().findFirst().map(this::readIndex);

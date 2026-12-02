@@ -28,7 +28,7 @@ class SemanticEmbeddingSpaceTest {
         withTeam(()->{
             var fixture=new Fixture(0);
             assertEquals("[{\"file_path\":\"Money.java\"}]",fixture.tools.semantic_search("query",null,10));
-            verify(fixture.jdbc).queryForList(contains("g.embedding_fingerprint=?"),eq("[1.0,0.0,0.0]"),eq("team"),eq(fixture.space.fingerprint()),eq("[1.0,0.0,0.0]"));
+            verify(fixture.jdbc).queryForList(contains("g.embedding_fingerprint=?"),eq("[1.0,0.0,0.0]"),eq("team"),eq(fixture.space.fingerprint()),eq("[1.0,0.0,0.0]"),eq(10));
             verify((EmbeddingSpace.IdentifiedModel)fixture.model,times(2)).embeddingSpace(3);
         });
     }
@@ -56,7 +56,7 @@ class SemanticEmbeddingSpaceTest {
             when(((EmbeddingSpace.IdentifiedModel)model).embeddingSpace(3)).thenReturn(space);
             when(model.embed("query")).thenReturn(new float[]{1,0,0});
             when(jdbc.queryForObject(anyString(),eq(Integer.class),eq("team"),eq(space.fingerprint()))).thenReturn(stale);
-            when(jdbc.queryForList(anyString(),eq("[1.0,0.0,0.0]"),eq("team"),eq(space.fingerprint()),eq("[1.0,0.0,0.0]"))).thenReturn(List.of(Map.of("file_path","Money.java")));
+            when(jdbc.queryForList(anyString(),eq("[1.0,0.0,0.0]"),eq("team"),eq(space.fingerprint()),eq("[1.0,0.0,0.0]"),eq(10))).thenReturn(List.of(Map.of("file_path","Money.java")));
             var properties=mock(CodeContextProperties.class);when(properties.embeddingDimensions()).thenReturn(3);
             tools=new CodeContextTools(null,null,jdbc,model,null,properties,null,null,null,JsonMapper.builder().build(),null);
         }

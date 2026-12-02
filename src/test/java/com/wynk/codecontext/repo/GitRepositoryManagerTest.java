@@ -28,6 +28,22 @@ class GitRepositoryManagerTest {
         assertTrue(java.content().contains("return 1"));assertFalse(java.blobSha().isBlank());
         assertTrue(manager.readFileAtRevision(clone,commit,"src/Hello.java",1000).contains("return 1"));
         assertThrows(IllegalArgumentException.class,()->manager.readFileAtRevision(clone,commit,"../../etc/passwd",1000));
+        String replaced;
+        try (Git upstream=Git.open(source.toFile())) {
+            upstream.checkout().setOrphan(true).setName("rewrite").call();
+            Files.writeString(source.resolve("src/Hello.java"),"class Hello { int run(){ return 2; } }\n");
+            upstream.add().addFilepattern(".").call();
+            var replacement=upstream.commit().setMessage("force push fixture")
+                    .setAuthor("test","test@example.com").setCommitter("test","test@example.com").call();
+            assertEquals(0,replacement.getParentCount());
+            var main=upstream.getRepository().updateRef("refs/heads/main");
+            main.setNewObjectId(replacement);
+            assertEquals(org.eclipse.jgit.lib.RefUpdate.Result.FORCED,main.forceUpdate());
+            replaced=replacement.name();
+        }
+        assertEquals(replaced,manager.head(manager.sync(record)));
+        assertEquals(commit,manager.requireCommit(clone,commit));
+        assertTrue(manager.readFileAtRevision(clone,commit,"src/Hello.java",1000).contains("return 1"));
         try(Git altered=Git.open(clone.toFile())) {
             var config=altered.getRepository().getConfig();
             config.setString("remote","origin","url","https://127.0.0.1/private/repo");

@@ -99,7 +99,7 @@ public class GitRepositoryManager {
                     config.setString("remote", "origin", "url", repo.cloneUrl());
                     config.setString("remote", "origin", "fetch", "+refs/heads/*:refs/remotes/origin/*");
                     config.save();
-                    var fetch = git.fetch().setRemote("origin").setTimeout(properties.gitTimeoutSeconds());
+                    var fetch = git.fetch().setRemote("origin").setRemoveDeletedRefs(true).setTimeout(properties.gitTimeoutSeconds());
                     String credential=credential(repo.cloneUrl());
                     if (!credential.isBlank()) {
                         fetch.setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token", credential));
@@ -120,9 +120,11 @@ public class GitRepositoryManager {
                     throw new IOException("mirror origin does not match registered repository");
                 validateUrl(origins[0]);
                 String credential=credential(repo.cloneUrl());
-                var fetch=git.fetch().setRemote("origin").setTimeout(properties.gitTimeoutSeconds());if(!credential.isBlank())fetch.setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token",credential));fetch.call();
+                var fetch=git.fetch().setRemote("origin").setRemoveDeletedRefs(true).setTimeout(properties.gitTimeoutSeconds());if(!credential.isBlank())fetch.setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token",credential));fetch.call();
+                var upstream = git.getRepository().exactRef("refs/remotes/origin/" + repo.defaultBranch());
+                if (upstream == null) throw new IOException("remote default branch is unavailable");
                 git.checkout().setName(repo.defaultBranch()).call();
-                var pull=git.pull().setRemote("origin").setRemoteBranchName(repo.defaultBranch()).setTimeout(properties.gitTimeoutSeconds());if(!credential.isBlank())pull.setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token",credential));pull.call();
+                git.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef(upstream.getObjectId().name()).call();
             }
         }
         return root;
@@ -131,6 +133,56 @@ public class GitRepositoryManager {
     public String head(Path root) throws IOException {
         try (Git git = Git.open(root.toFile())) { return git.getRepository().resolve("HEAD").name(); }
     }
+    public String requireCommit(Path root, String sha) throws IOException {
+        if (!ObjectId.isId(sha)) throw new IllegalArgumentException("an exact Git commit is required");
+        try (Git git = Git.open(root.toFile()); var walk = new org.eclipse.jgit.revwalk.RevWalk(git.getRepository())) {
+            ObjectId id = ObjectId.fromString(sha);
+            var commit = walk.parseCommit(id);
+            if (!commit.equals(id)) throw new IOException("requested object is not a commit");
+            return commit.name();
+        } catch (org.eclipse.jgit.errors.MissingObjectException | org.eclipse.jgit.errors.IncorrectObjectTypeException unavailable) {
+            throw new IOException("requested commit is unavailable in the repository");
+        }
+    }
+
+    public List<String> mergeBases(Path root, String base, String head) throws IOException {
+        if (!ObjectId.isId(base) || !ObjectId.isId(head)) throw new IllegalArgumentException("exact Git commits are required");
+        var result = com.wynk.codecontext.port.git.ProcessRunner.runResult(
+                List.of("git", "merge-base", "--all", base, head), root, 3,
+                java.util.Map.of("GIT_CONFIG_NOSYSTEM", "1", "GIT_CONFIG_GLOBAL", "/dev/null", "GIT_NO_REPLACE_OBJECTS", "1"));
+        if (result.exitCode() == 1 && result.output().isEmpty()) return List.of();
+        var commits = result.output().lines().sorted().toList();
+        if (result.exitCode() != 0 || commits.isEmpty() || commits.stream().anyMatch(commit -> !ObjectId.isId(commit))) {
+            throw new IOException("Git merge-base evidence is unavailable");
+        }
+        return commits;
+    }
+
+    public List<HistoryEntry> firstParentHistory(Path root, String sha, int maxEntries) throws IOException {
+        if (!ObjectId.isId(sha) || maxEntries < 1 || maxEntries > 101) {
+            throw new IllegalArgumentException("invalid history bounds");
+        }
+        try (Git git = Git.open(root.toFile()); var walk = new RevWalk(git.getRepository())) {
+            var entries = new ArrayList<HistoryEntry>();
+            var commit = walk.parseCommit(ObjectId.fromString(sha));
+            while (true) {
+                var author = commit.getAuthorIdent();
+                var subject = commit.getShortMessage();
+                entries.add(new HistoryEntry(commit.name(), java.time.Instant.ofEpochSecond(commit.getCommitTime()),
+                        author == null ? "" : bounded(author.getName(), 256), bounded(subject, 512)));
+                if (entries.size() == maxEntries || commit.getParentCount() == 0) return List.copyOf(entries);
+                commit = walk.parseCommit(commit.getParent(0));
+            }
+        }
+    }
+
+    private static String bounded(String value, int maximum) {
+        return value.length() <= maximum ? value : value.substring(0, value.offsetByCodePoints(0,
+                Math.min(maximum, value.codePointCount(0, value.length()))));
+    }
+
+    public record HistoryEntry(String commit, java.time.Instant committedAt, String author, String subject) {}
+
     private String credential(String url) {
         if("file".equalsIgnoreCase(java.net.URI.create(url).getScheme()))return "";
         return githubApp!=null&&githubApp.enabled()?githubApp.contentToken(url):properties.gitAccessToken();

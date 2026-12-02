@@ -22,7 +22,7 @@ public class GenerationRetentionService {
                         AND g.created_at<=legacy.updated_at
                         AND (legacy.commit_sha=g.commit_sha OR legacy.commit_sha !~ '^[0-9a-fA-F]{40}$'))
                       AND g.id NOT IN (
-                        SELECT h.id FROM index_generations h WHERE h.repository_id=g.repository_id
+                        SELECT h.id FROM index_generations h WHERE h.repository_id=g.repository_id AND NOT h.isolated_snapshot
                         AND EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=h.repository_id AND j.generation_id=h.id AND j.commit_sha=h.commit_sha AND j.state='SUCCEEDED')
                         ORDER BY h.generation DESC LIMIT 2)
                       AND NOT EXISTS(SELECT 1 FROM cross_repo_impact_analyses a WHERE a.before_generation_id=g.id OR a.after_generation_id=g.id)

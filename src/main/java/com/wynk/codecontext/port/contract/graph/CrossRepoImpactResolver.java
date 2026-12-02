@@ -27,8 +27,8 @@ public final class CrossRepoImpactResolver {
                               ContractIndex originAfter, List<ContractChange> changes) {
         List<Repo> all = jdbc.query("""
 SELECT r.id,r.owner,r.name,
- (SELECT j.commit_sha FROM index_jobs j WHERE j.repository_id=r.id ORDER BY j.created_at DESC LIMIT 1) AS requested_commit,
- EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=r.id AND j.state IN ('QUEUED','RUNNING')) AS job_pending
+ (SELECT j.commit_sha FROM index_jobs j WHERE j.repository_id=r.id AND NOT j.isolated_snapshot ORDER BY j.created_at DESC LIMIT 1) AS requested_commit,
+ EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=r.id AND NOT j.isolated_snapshot AND j.state IN ('QUEUED','RUNNING')) AS job_pending
 FROM repositories r JOIN team_repository_access a ON a.repository_id=r.id
 WHERE a.team=? AND r.enabled=true AND r.id<>? ORDER BY r.owner,r.name LIMIT ?
 """,(rs,n)->new Repo(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getString(4),rs.getBoolean(5)),team,originRepositoryId,MAX_CANDIDATES+1);

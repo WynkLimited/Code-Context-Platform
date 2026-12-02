@@ -83,6 +83,17 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
         String key=(delivery==null||delivery.isBlank()?repo.id()+":"+sha:delivery);
         return jdbc.queryForObject("INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state) VALUES(?,?,?,?,'QUEUED') ON CONFLICT(idempotency_key) DO UPDATE SET idempotency_key=excluded.idempotency_key RETURNING id",(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,sha,key);
     }
+    public UUID enqueueSnapshot(UUID repositoryId, String commit) {
+        if (!org.eclipse.jgit.lib.ObjectId.isId(commit)) {
+            throw new IllegalArgumentException("an exact 40-character Git commit is required");
+        }
+        String sha = commit.toLowerCase(java.util.Locale.ROOT);
+        return jdbc.queryForObject("""
+            INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state,isolated_snapshot)
+            VALUES(?,?,?,?,'QUEUED',true) RETURNING id
+            """, UUID.class, repositoryId, sha, sha, "snapshot:" + UUID.randomUUID());
+    }
+
     public UUID enqueueConfigurationChange(UUID repository,long revision) {
         return jdbc.queryForObject("""
             INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state)
@@ -91,7 +102,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             """,UUID.class,"configuration:"+repository+":"+revision,repository,revision);
     }
     private void process(UUID jobId) {
-        Job job=jdbc.queryForObject("SELECT repository_id,commit_sha,attempt FROM index_jobs WHERE id=?",(rs,n)->new Job(rs.getObject(1,UUID.class),rs.getString(2),rs.getInt(3)),jobId);
+        Job job=jdbc.queryForObject("SELECT repository_id,requested_commit_sha,attempt,isolated_snapshot FROM index_jobs WHERE id=?",(rs,n)->new Job(rs.getObject(1,UUID.class),rs.getString(2),rs.getInt(3),rs.getBoolean(4)),jobId);
         try(var context=com.wynk.codecontext.ops.IndexingLogContext.open(jobId,job.repositoryId,job.attempt)) {
             long started=System.nanoTime();
             LOGGER.info("index.job.dispatch.started");
@@ -124,14 +135,28 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             var snapshots=jdbc.query("SELECT id,owner,name,clone_url,team,default_branch,repository_type,mirror_path,configuration_revision FROM repositories WHERE id=? AND enabled",(rs,n)->new RepositorySnapshot(new RepositoryRecord(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getString(8)),rs.getLong(9)),job.repositoryId);
             if(snapshots.isEmpty()){jdbc.update("UPDATE index_jobs SET state='FAILED',error='repository disabled',updated_at=now() WHERE id=? AND state='RUNNING' AND attempt=?",jobId,job.attempt);return;}
             var repositorySnapshot=snapshots.getFirst();RepositoryRecord repo=repositorySnapshot.repository();
-            Path root=git.sync(repo); String sha=git.head(root);
+            Path root=git.sync(repo);
+            String sha=job.isolatedSnapshot ? git.requireCommit(root,job.sha) : git.head(root);
             lease.assertOwned();
             recordActualCommit(jobId,job.attempt,sha);
             com.wynk.codecontext.ops.IndexingLogContext.commit(sha);
             EmbeddingSpace embeddingSpace=EmbeddingSpace.current(embeddings,props.embeddingDimensions());
             String published=jdbc.query("SELECT commit_sha FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getString(1),repo.id()).stream().findFirst().orElse(null);
             String publishedSpace=jdbc.query("SELECT embedding_fingerprint FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getString(1),repo.id()).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
-            if(sha.equals(published)&&embeddingSpace.fingerprint().equals(publishedSpace)) {
+            if (job.isolatedSnapshot) {
+                var existing = contractIndexes.isolatedSnapshot(repo.id(), sha, repositorySnapshot.revision(),
+                        embeddingSpace.fingerprint());
+                if (existing.isPresent() && contractIndexes.freshness(existing.get()) == ContractModels.IndexFreshness.CURRENT) {
+                    transactions.execute(status -> {
+                        lease.fenceTransaction();
+                        requireConfiguration(repo.id(), repositorySnapshot.revision());
+                        markSucceeded(jobId, job.attempt, existing.get().generationId());
+                        return null;
+                    });
+                    return;
+                }
+            }
+            if(!job.isolatedSnapshot&&sha.equals(published)&&embeddingSpace.fingerprint().equals(publishedSpace)) {
                 var currentIndex=contractIndexes.published(repo.id());
                 if(currentIndex.isPresent() && contractIndexes.freshness(currentIndex.get())==ContractModels.IndexFreshness.CURRENT) {
                     transactions.execute(status->{lease.fenceTransaction(); requireConfiguration(repo.id(),repositorySnapshot.revision());markSucceeded(jobId,job.attempt,currentIndex.get().generationId()); return null;});return;
@@ -139,7 +164,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             }
             List<GitRepositoryManager.SourceFile> files=git.filesAt(root,sha);
             Long generation=jdbc.queryForObject("SELECT coalesce(max(generation),0)+1 FROM index_generations WHERE repository_id=?",Long.class,repo.id());
-            UUID gen=jdbc.queryForObject("INSERT INTO index_generations(repository_id,commit_sha,generation,published,embedding_fingerprint,embedding_metadata,repository_revision) VALUES(?,?,?,false,?,?::jsonb,?) RETURNING id",(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,generation,embeddingSpace.fingerprint(),objectMapper.writeValueAsString(embeddingSpace.metadata()),repositorySnapshot.revision());
+            UUID gen=jdbc.queryForObject("INSERT INTO index_generations(repository_id,commit_sha,generation,published,embedding_fingerprint,embedding_metadata,repository_revision,isolated_snapshot) VALUES(?,?,?,false,?,?::jsonb,?,?) RETURNING id",(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,generation,embeddingSpace.fingerprint(),objectMapper.writeValueAsString(embeddingSpace.metadata()),repositorySnapshot.revision(),job.isolatedSnapshot);
             com.wynk.codecontext.ops.IndexingLogContext.generation(gen);
             UUID previous=jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getObject(1,UUID.class),repo.id()).stream().findFirst().orElse(null);
             UUID graphifyBaseline=previous;
@@ -160,17 +185,26 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             }
             var kotlinAbi=buildAndPersistSemanticCallSites(repo,gen,files,sha);
             buildAndPersistContractIndex(repo,gen,files,sha,kotlinAbi);
-            zoekt.index(repo,root,gen);
+            if (job.isolatedSnapshot) zoekt.index(repo, root, gen, sha);
+            else {
+                contractRefresher.refreshGeneration(gen);
+                zoekt.index(repo, root, gen);
+            }
             embeddingSpace.requireCurrent(embeddings);
             // Atomic visibility: previous generation stays published until every stage above succeeds.
             lease.assertOwned();
             transactions.execute(status->{lease.fenceTransaction();requireConfiguration(repo.id(),repositorySnapshot.revision());
-                jdbc.update("UPDATE index_generations SET published=false WHERE repository_id=?",repo.id());
-                int publishedRows=jdbc.update("UPDATE index_generations SET published=true WHERE id=? AND EXISTS(SELECT 1 FROM repositories r WHERE r.id=index_generations.repository_id AND r.enabled=true)",gen);
-                if(publishedRows!=1)throw new IllegalStateException("repository disabled before generation publication");
-                contractRefresher.pruneSupersededRelationships();
+                if (job.isolatedSnapshot) {
+                    jdbc.update("UPDATE index_generations SET snapshot_ready=true WHERE id=?", gen);
+                } else {
+                    jdbc.update("UPDATE index_generations SET published=false WHERE repository_id=?",repo.id());
+                    if (jdbc.update("UPDATE index_generations SET published=true WHERE id=?",gen) != 1)
+                        throw new IllegalStateException("generation disappeared before publication");
+                    contractRefresher.pruneSupersededRelationships();
+                }
                 markSucceeded(jobId,job.attempt,gen);return null;});
-            List<UUID> obsoleteZoektGenerations=jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND published=false",(rs,n)->rs.getObject(1,UUID.class),repo.id());
+            if (job.isolatedSnapshot) return;
+            List<UUID> obsoleteZoektGenerations=jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND NOT published AND NOT snapshot_ready",(rs,n)->rs.getObject(1,UUID.class),repo.id());
             for(UUID obsolete:obsoleteZoektGenerations) {
                 try { zoekt.removeGeneration(repo,obsolete); }
                 catch(Exception cleanupFailure) {
@@ -199,7 +233,8 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
 UPDATE index_jobs job SET state='SUCCEEDED',generation_id=?,generation_provenance_unverified=false,updated_at=now()
 WHERE job.id=? AND job.state='RUNNING' AND job.attempt=? AND EXISTS(
  SELECT 1 FROM index_generations g WHERE g.id=? AND g.repository_id=job.repository_id
- AND g.commit_sha=job.commit_sha AND g.published)
+ AND g.commit_sha=job.commit_sha
+ AND ((NOT job.isolated_snapshot AND g.published) OR (job.isolated_snapshot AND g.snapshot_ready)))
 """,generation,jobId,attempt,generation);
         if(changed!=1)throw new IllegalStateException("index job attempt ownership changed before publication");
         metrics.indexSucceeded();
@@ -458,7 +493,6 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?) RETURNING id
             jdbc.update("INSERT INTO contracts(generation_id,contract_type,canonical_key,role,symbol,file_path,line,dependency_version,evidence,confidence,content_hash,metadata) VALUES(?,?,?,'IMPORT',?,?,?,?,?,?,?,?::jsonb)",
                     generation, entry.type().name(), entry.canonicalKey(), entry.symbol(), safePath(entry.sourceFile()), sourceLine(entry.metadata()), entry.dependencyVersion(), evidence(entry.symbol(), entry.metadata()), extractionConfidence(entry.metadata()), sha256(entry.canonicalKey()), metadata);
         }
-        contractRefresher.refreshGeneration(generation);
     }
 
     private static String safePath(String path) { return path == null || path.isBlank() ? "<unknown>" : path; }
@@ -544,7 +578,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?) RETURNING id
         }
     }
     private static String truncate(String s){if(s==null)return "indexing failed";return s.substring(0,Math.min(s.length(),1500));}
-    private record Job(UUID repositoryId,String sha,int attempt){}
+    private record Job(UUID repositoryId,String sha,int attempt,boolean isolatedSnapshot){}
     private record RepositorySnapshot(RepositoryRecord repository,long revision){}
     private record Symbol(String type,String name,String qualified,int start,int end,String text,int textStart,String owner,int offsetStart,int offsetEnd){
         private Symbol(String type,String name,String qualified,int start,int end,String text){this(type,name,qualified,start,end,text,start,null,-1,-1);}

@@ -1,3 +1,26 @@
+## Universal HLD implementation delta — 2026-12-02
+
+Clean `main` baseline `c0781175fc551a18eb8c629c81b35d5fb63f9bdc`, GitHub Actions run 46620304462 succeeded. The optional research report is absent. The reference checkout was inspected read-only at `b30e3c7904b9339999aba60c3497fa6a3d14c63d`. This session keeps the delta in the working tree. The next sections after this checkpoint are historical.
+
+- REUSE the fenced generation worker, Git/Zoekt, PostgreSQL/pgvector, Java/Kotlin analysis, Graphify, contract extraction and durable relationship refresh.
+- EXTEND generation selection and publication for commit-pinned context, then reuse symbol, search, contract and impact paths through MCP. Existing default publication remains the compatibility path.
+- ADD missing SCIP, branch/PR/deployment references, runtime evidence, oasdiff and Schema Registry integration where no equivalent exists.
+- RETIRE no extractor or store until differential evidence warrants it.
+
+### Universal HLD evidence checkpoint
+
+| Requirement | Evidence and remaining work |
+|---|---|
+| Exact commit snapshots and publication | V22 extends the generation worker. Authenticated PostgreSQL/Zoekt/Ollama regression verifies historical facts, separate default publication, repeat snapshot reuse, unavailable revisions and cross-team denial. Retention uses the existing outbox. Mutable branch/tag/PR/deployment references, active-reference retention and independent readiness remain open. |
+| Existing intelligence and incremental reuse | JavaParser, Kotlin, Graphify, structural chunk/vector reuse, durable refresh and contract extraction remain in the existing pipeline. SCIP generation, canonical occurrence reconciliation and dependency-aware incremental equivalence remain open. |
+| Cross-repository contracts | Existing library/REST/Kafka compatibility and impact remain. Exact commit-pair contract diff is service-tested. oasdiff, Schema Registry and revision-aware bounded multi-hop traversal remain open. |
+| Runtime and deployment | Deployment provenance, OpenTelemetry ingestion, incident retention and incident MCP context remain open. |
+| MCP and agent adapters | Nine canonical tool names and the six existing names are registered (shared `semantic_search`). Exact-commit read/search/symbol/neighbors/vector retrieval, first-parent history, contract diff and caller-supplied PR evidence pass authenticated service calls. PR provider ref ingestion, PR dependents, incident context, history blame/ownership and full cross-repository revision selection remain open. The executable writing/review examples are integration contracts without external agent adoption. |
+| Security and operations | Repository ACL and generation fencing are reused. Existing API keys do not satisfy audience-bound authentication. Production worker isolation, readiness and restoration through live MCP remain open. |
+| Measurements | One single-file fixture on the local Mac using PostgreSQL 17, Docker-hosted Zoekt and Ollama. The worker completed historical snapshot generation in 1.615 s and reused that generation on a repeat request in 81 ms (one execution each). These are dispatch durations. Representative p95, symbol precision/recall, resource use and incremental/full semantic equivalence remain unmeasured. |
+
+Local final validation passed 368 Java 21 unit tests, 19 service-backed cases and six backup/restore script tests. All ran without skips. The five-case GitHub report gate passed using local reports. The disposable PostgreSQL 17 restore reproduced the populated V22 fixture, including Flyway, pgvector, semantic evidence and impact rows. The writing example returned the expected Java file and resolved commit through the live acceptance MCP endpoint. Hosted CI evidence applies to baseline `c078117`. The working-tree delta has local evidence. **Production decision: NO-GO.**
+
 ## Current continuation checkpoint — 2026-11-26
 
 Authoritative current status: `docs/PRODUCTION_READINESS_LEDGER.md`. Historical sections below describe earlier checkpoints and permissions. Current user authorization permits scoped validated commit/push to `fix/jackson3-postgres-acceptance` and CI dispatch; no production deployment or merge. `bee5d60` is verified green (237 unit + seven PostgreSQL cases including independent JVM recovery). Caller-chain ae417c1 and shared PostgreSQL request-budget 5c83562 CI both passed (242/244 unit + seven PG). Logical restore 0ec1591, correlation 6f3a0fb and rolling-budget/common JSON logging df9b83d CI passed. Scalar enum df26d13 CI passed (256 unit + seven PG). Maven policy 78f0339 CI passed (262 unit + seven PG). Secure HTTPS parent/BOM resolution, redirect denial and strict checksums pass 265 default Java21 tests plus real HTTPS integration locally; next exact-SHA PR CI adds a mandatory HTTPS report gate. Overall remains NO-GO. Continue the unresolved master directive requirements after validation.

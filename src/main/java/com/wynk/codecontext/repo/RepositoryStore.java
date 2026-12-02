@@ -87,6 +87,25 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
     public Optional<UUID> currentGeneration(UUID repositoryId) {
         return jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getObject(1,UUID.class),repositoryId).stream().findFirst();
     }
+    public Optional<GenerationRevision> resolveGeneration(String team, UUID repository, String commit) {
+        if (commit != null && !org.eclipse.jgit.lib.ObjectId.isId(commit)) {
+            throw new IllegalArgumentException("an exact 40-character Git commit is required");
+        }
+        String filter = commit == null ? "g.published" : "(g.snapshot_ready OR g.published) AND g.commit_sha=?";
+        Object[] parameters = commit == null ? new Object[]{team, repository}
+                : new Object[]{team, repository, commit.toLowerCase(java.util.Locale.ROOT)};
+        return jdbc.query("""
+            SELECT g.id,g.commit_sha FROM index_generations g
+            JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
+            JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+            WHERE r.id=? AND
+            """ + filter + " ORDER BY g.generation DESC LIMIT 1",
+            (rs,n) -> new GenerationRevision(rs.getObject(1,UUID.class),rs.getString(2)),parameters)
+                .stream().findFirst();
+    }
+
+    public record GenerationRevision(UUID generation, String commit) {}
+
     private static RepositoryRecord map(java.sql.ResultSet r) throws java.sql.SQLException {
         return new RepositoryRecord(r.getObject("id",UUID.class),r.getString("owner"),r.getString("name"),r.getString("clone_url"),r.getString("team"),r.getString("default_branch"),r.getString("repository_type"),r.getString("mirror_path"));
     }

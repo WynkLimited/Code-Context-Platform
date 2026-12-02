@@ -202,6 +202,19 @@ public class IndexWebhookController {
         return Map.of("accepted", true, "jobId", job.toString());
     }
 
+    @PostMapping("/api/repositories/{owner}/{name}/snapshots/{commit}")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.ACCEPTED)
+    public Map<String, Object> indexSnapshot(@PathVariable String owner, @PathVariable String name,
+            @PathVariable String commit, org.springframework.security.core.Authentication auth) {
+        var repo = repositories.find(owner, name).filter(r -> jdbc.queryForObject(
+                "SELECT count(*) FROM team_repository_access WHERE team=? AND repository_id=?", Integer.class,
+                auth.getPrincipal(), r.id()) > 0).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (!org.eclipse.jgit.lib.ObjectId.isId(commit)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "an exact 40-character Git commit is required");
+        }
+        return Map.of("accepted", true, "jobId", indexing.enqueueSnapshot(repo.id(), commit).toString());
+    }
+
     /**
      * When GitHub includes a trusted event timestamp ({@code head_commit.timestamp} or
      * {@code repository.pushed_at}), reject deliveries older than {@link #maxPayloadAge}.

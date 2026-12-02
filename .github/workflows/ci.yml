@@ -154,7 +154,7 @@ jobs:
           "$RUNNER_TEMP/graphify/bin/pip" install --no-cache-dir 'graphifyy[ollama]==0.9.118'
           echo "$RUNNER_TEMP/graphify/bin" >> "$GITHUB_PATH"
           echo "GRAPHIFY_COMMAND=$RUNNER_TEMP/graphify/bin/graphify" >> "$GITHUB_ENV"
-      - name: PostgreSQL V1-V21 shared-library impact integration
+      - name: PostgreSQL V1-V22 shared-library impact integration
         run: |
           set -o pipefail
           mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify 2>&1 | tee target/postgres-integration-maven.log
@@ -192,14 +192,15 @@ jobs:
           expected = {"indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp",
                       "indexesKotlinProviderPersistsAbiAndReturnsExactCrossLanguageImpactThroughMcp",
                       "demotesAmbiguousRestProvidersAndResolvesWhenOneProviderRemains",
-                      "updatesRepositoryIdentityBranchUrlAndOwnershipAndReturnsOnlyCurrentSourceThroughHttpMcp"}
-          if len(cases) != 4 or passed != 4 or {case.get("name") for case in cases} != expected or failures != 0 or errors != 0 or skipped != 0:
+                      "updatesRepositoryIdentityBranchUrlAndOwnershipAndReturnsOnlyCurrentSourceThroughHttpMcp",
+                      "servesAnIsolatedCommitThroughAuthenticatedMcpWithoutChangingDefaultPublication"}
+          if len(cases) != len(expected) or passed != len(expected) or {case.get("name") for case in cases} != expected or failures != 0 or errors != 0 or skipped != 0:
               print(f"Acceptance gate failed: tests={len(cases)} passed={passed} failures={failures} errors={errors} skipped={skipped}", file=sys.stderr)
               sys.exit(1)
           summary = ("## PostgreSQL acceptance: PASS\n\n"
                      f"`SharedLibraryImpactPostgresIT`: {passed} passed, {failures} failures, "
                      f"{errors} errors, {skipped} skipped "
-                     f"(Java Money provider + Kotlin Amount provider + REST ambiguity + repository lifecycle).\n\n"
+                     f"(Java Money provider + Kotlin Amount provider + REST ambiguity + repository lifecycle + isolated commit MCP).\n\n"
                      f"Branch: `{os.environ['GITHUB_REF_NAME']}`  \nCommit: `{os.environ['GITHUB_SHA']}`\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(summary)

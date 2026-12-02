@@ -116,6 +116,9 @@ class SharedLibraryImpactPostgresIT {
     void resetDatabaseAndExternalAdapters() throws Exception {
         String databaseName=jdbc.queryForObject("SELECT current_database()",String.class);
         if(!"code_context_test".equals(databaseName))throw new IllegalStateException("Refusing to clear non-test PostgreSQL database: "+databaseName);
+        // The missed-event test makes its fixtures due explicitly. Keep clock jumps from
+        // scheduling unrelated HEAD jobs during compatibility assertions.
+        jdbc.execute("ALTER TABLE repositories ALTER COLUMN refresh_due_at SET DEFAULT 'infinity'::timestamptz");
         jdbc.update("DELETE FROM cross_repo_impact_analyses");
         jdbc.update("DELETE FROM contract_links");
         jdbc.update("DELETE FROM semantic_call_edges");
@@ -148,7 +151,7 @@ class SharedLibraryImpactPostgresIT {
     @Test
     void indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp() throws Exception {
         assertEquals(0, flyway.migrate().migrationsExecuted, "restarting against an existing migrated database must be a no-op");
-        assertEquals("21", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
+        assertEquals("22", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')", Boolean.class)));
 
         Path artifactRepository = ROOT.resolve("maven-repository");
@@ -995,6 +998,78 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertTrue(persistedImpact.contains("KOTLIN_SOURCE_COMPATIBILITY_UNKNOWN"));
         // Upgraded consumers may appear in candidate/graph metadata; semantic impacts must exclude them.
         assertFalse(persistedImpacts.toString().contains("kotlin-consumer-ok"), persistedImpacts.toString());
+    }
+
+    @Test
+    void servesAnIsolatedCommitThroughAuthenticatedMcpWithoutChangingDefaultPublication() throws Exception {
+        String name="snapshot-fixture", key="Fixture/"+name, path="src/main/java/RevisionMarker.java";
+        Path source=ROOT.resolve("git-sources").resolve(name);
+        createGitRepository(source,Map.of(path,"class RevisionMarker { String version() { return \"historicalBeacon\"; } }"));
+        String historical;
+        try (Git git=Git.open(source.toFile())) {
+            historical=git.getRepository().resolve("HEAD").name();
+            write(source,path,"class RevisionMarker { String version() { return \"publishedBeacon\"; } }");
+            commit(git,"publish replacement");
+        }
+        automaticallyOnboardAndAwait(name,source);
+        UUID repository=repositories.id("Fixture",name);
+        UUID current=repositories.currentGeneration(repository).orElseThrow();
+        String currentCommit=repositories.currentCommit(repository).orElseThrow();
+        assertNotEquals(currentCommit,historical);
+
+        var endpoint=URI.create("http://localhost:"+port+"/api/repositories/"+key+"/snapshots/"+historical);
+        var client=HttpClient.newHttpClient();
+        var forbidden=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key","isolated-integration-token")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(404,forbidden.statusCode());
+        for(int attempt=0;attempt<2;attempt++) {
+            var accepted=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key",API_KEY)
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(202,accepted.statusCode(),accepted.body());
+            awaitSucceeded(UUID.fromString(json.readTree(accepted.body()).path("jobId").asText()),name);
+        }
+        assertEquals(current,repositories.currentGeneration(repository).orElseThrow());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM index_generations WHERE repository_id=? AND snapshot_ready",Integer.class,repository));
+
+        var mcp=new LifecycleMcp(API_KEY);
+        var exact=structuredToolPayload(mcp.tool("read",Map.of("repository",key,"path",path,"commit",historical)));
+        assertEquals(historical,exact.path("commit").asText());
+        assertTrue(exact.path("content").asText().contains("historicalBeacon"));
+        assertTrue(mcp.file(key,path).path("content").asText().contains("publishedBeacon"));
+        var symbols=structuredToolPayload(mcp.tool("symbol",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
+        assertEquals(historical,symbols.path("commit").asText());
+        assertFalse(symbols.path("results").isEmpty());
+        var neighbors=structuredToolPayload(mcp.tool("neighbors",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
+        assertEquals(historical,neighbors.path("commit").asText());
+        var history=structuredToolPayload(mcp.tool("history",Map.of("repository",key,"commit",historical,"limit",1)));
+        assertEquals(historical,history.path("results").path(0).path("commit").asText());
+        assertFalse(history.path("truncated").asBoolean());
+        var diff=structuredToolPayload(mcp.tool("contract_diff",Map.of("repository",key,"beforeCommit",historical,"afterCommit",currentCommit)));
+        assertEquals(historical,diff.path("beforeCommit").asText());
+        assertEquals(currentCommit,diff.path("afterCommit").asText());
+        var pr=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"baseCommit",historical,"headCommit",currentCommit)));
+        assertEquals(historical,pr.path("mergeBases").path(0).asText());
+        assertEquals(path,pr.path("files").path(0).path("path").asText());
+        assertEquals("MODIFIED",pr.path("files").path(0).path("change").asText());
+        var vector=structuredToolPayload(mcp.tool("semantic_search",Map.of("repository",key,"query","method returning a marker","limit",5,"commit",historical)));
+        assertFalse(vector.isEmpty());
+        for(var match:vector)assertEquals(historical,match.path("commit").asText());
+        long deadline=System.nanoTime()+java.time.Duration.ofSeconds(30).toNanos();
+        JsonNode results;
+        do {
+            results=structuredToolPayload(mcp.tool("search",Map.of("repository",key,"query","historicalBeacon","commit",historical)));
+            if(results.toString().contains(path))break;
+            Thread.sleep(250);
+        } while(System.nanoTime()<deadline);
+        assertTrue(results.toString().contains(path),results.toString());
+        assertEquals(historical,results.path("results").path(0).path("commit").asText());
+        var missing=structuredToolPayload(mcp.tool("search",Map.of("repository",key,"query","historicalBeacon","commit","f".repeat(40))));
+        assertEquals("REVISION_UNAVAILABLE",missing.path("errors").path(0).path("status").asText());
+        assertTrue(missing.path("results").isEmpty());
+        var other=new LifecycleMcp("isolated-integration-token");
+        var rejected=other.tool("read",Map.of("repository",key,"path",path,"commit",historical));
+        assertTrue(rejected.path("result").path("isError").asBoolean()||rejected.path("error").isObject());
+        assertFalse(rejected.toString().contains("historicalBeacon"));
     }
 
     private void assertCallPersisted(UUID repository, UUID generation, String commit, String targetKey, String path) {
