@@ -1981,14 +1981,14 @@ FROM semantic_call_sites WHERE id=?
         assertEquals(incrementalSnapshot,indexedGenerationSnapshot(spaceGeneration));
         assertTrue(jdbc.queryForObject("SELECT embedding_fingerprint ~ '^[0-9a-f]{64}$' AND embedding_fingerprint<>? AND embedding_metadata->>'digest' ~ '^[0-9a-f]{64}$' AND (embedding_metadata->>'dimensions')::int=1024 FROM index_generations WHERE id=?",Boolean.class,"0".repeat(64),spaceGeneration));
 
-        // Source+SCIP rotation: edited anchor must not keep the prior SCIP fingerprint or occurrence set.
+        // Source+SCIP rotation: method-body edit must change the SCIP artifact and drop stale reuse.
         String spaceDigest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,spaceGeneration);
-        Files.writeString(scipAnchor,Files.readString(scipAnchor)+"\n// scip rotation marker\n");
+        Files.writeString(scipAnchor,Files.readString(scipAnchor).replace("return \"anchor\";","return \"anchor-rotated\";"));
         try(Git git=Git.open(consumerSource.toFile())){commit(git,"scip rotation source edit");}
         indexAndAwait("consumer-service-c","scip-rotation-"+UUID.randomUUID());
         String rotatedCommit=repositories.currentCommit(consumer).orElseThrow();
         fulfillScipViaProducer(consumer,consumerSource,rotatedCommit,"src/main/java/app/ScipAnchor.java");
-        UUID rotatedGeneration=awaitLateScipGeneration(consumer,rotatedCommit,null);
+        UUID rotatedGeneration=awaitLateScipGeneration(consumer,rotatedCommit,spaceDigest);
         String rotatedDigest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,rotatedGeneration);
         assertNotEquals(spaceDigest,rotatedDigest,"edited sources must produce a distinct SCIP artifact digest");
         assertFalse(indexedGenerationSnapshot(rotatedGeneration).equals(incrementalSnapshot),
