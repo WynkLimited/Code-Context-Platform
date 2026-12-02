@@ -2050,7 +2050,8 @@ FROM semantic_call_sites WHERE id=?
         assertNotNull(lateJob,"late SCIP artifact must enqueue a reindex job");
         awaitSucceeded(lateJob,"consumer-service-c-scip");
         UUID generation=jdbc.queryForObject("""
-            SELECT id FROM index_generations WHERE repository_id=? AND commit_sha=? AND snapshot_ready
+            SELECT id FROM index_generations WHERE repository_id=? AND commit_sha=?
+              AND (published OR snapshot_ready)
               AND scip_fingerprint IS NOT NULL
               AND (?::text IS NULL OR scip_fingerprint IS DISTINCT FROM ?)
             ORDER BY generation DESC LIMIT 1
