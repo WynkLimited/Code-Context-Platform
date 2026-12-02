@@ -6,10 +6,10 @@ Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable
 | Field | Value |
 |---|---|
 | Branch | `codex/production-context-evolution` |
-| Local/remote HEAD | `305398a9d707bedd31dab8ba0da335d297c86ec0` |
+| Local/remote HEAD | pending verification-gap commit (prior tip `30e160e`) |
 | Last green mandatory CI SHA | `305398a9d707bedd31dab8ba0da335d297c86ec0` |
 | Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46930347520 |
-| Exact CI tests | 408 passed, 0 failed, 0 error, 0 skipped (`aa5a151` functional baseline was 407) |
+| Exact CI tests | 408 passed, 0 failed, 0 error, 0 skipped (pre-verification-gap); new SHA CI pending |
 | Overall decision | **CONDITIONAL GO** (feature-branch acceptance; not production deploy) |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
 | Operator handover | `docs/OPERATOR_CERTIFICATION_HANDOVER.md` |

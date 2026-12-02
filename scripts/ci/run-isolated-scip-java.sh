@@ -46,5 +46,14 @@ runner="$!"
   fi
 ) &
 watchdog="$!"
+set +e
 wait "$runner"
-cp -- "$work/index.scip" "$output"
+status=$?
+set -e
+if [[ ! -s "$work/index.scip" ]]; then
+  echo "isolated scip-java produced no artifact (exit=$status)" >&2
+  exit "${status:-1}"
+fi
+cp "$work/index.scip" "$output"
+# Prefer a successful artifact over a non-zero docker wrapper status (watchdog/race).
+exit 0

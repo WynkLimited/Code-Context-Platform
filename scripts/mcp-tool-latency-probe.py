@@ -101,16 +101,18 @@ class Client:
             raise RuntimeError(f"HTTP {e.code}") from None
 
     def call(self, name, args):
-        """Returns (ms, status) where status is ok | incomplete | error."""
+        """Returns (ms, status, response_bytes) where status is ok | incomplete | error."""
         t0 = time.perf_counter()
+        size = 0
         try:
             payload, _ = self.rpc("tools/call", {"name": name, "arguments": args})
             status = classify(payload)
+            size = len(json.dumps(payload).encode())
         except AuthError:
             raise
         except Exception:  # timeout, network, HTTP 5xx, malformed body
             status = "error"
-        return (time.perf_counter() - t0) * 1000.0, status
+        return (time.perf_counter() - t0) * 1000.0, status, size
 
 
 def classify(payload):
@@ -140,14 +142,17 @@ def main():
                     help="comma-separated owner/name list; tools rotate through it")
     ap.add_argument("-n", "--calls", type=int, default=24, help="sequential calls per canonical tool")
     ap.add_argument("--timeout", type=float, default=20.0)
+    ap.add_argument("--concurrency", type=int, default=1, help="parallel workers for concurrent MCP load")
     ap.add_argument("--dry-run", action="store_true", help="print plan only; no network")
     a = ap.parse_args()
     repos = [r.strip() for r in a.repositories.split(",") if r.strip()]
     if not repos or a.calls < 1:
         ap.error("need at least one repository and --calls >= 1")
+    if a.concurrency < 1:
+        ap.error("--concurrency must be >= 1")
 
     if a.dry_run:
-        print(f"[dry-run] url={a.url} repos={repos} calls/tool={a.calls}")
+        print(f"[dry-run] url={a.url} repos={repos} calls/tool={a.calls} concurrency={a.concurrency}")
         for t in CANONICAL:
             print(f"  {t} x{a.calls} args={json.dumps(fixture_args(repos[0])[t])}")
         for t in LEGACY:
@@ -157,17 +162,37 @@ def main():
         ap.error("API key required: set CCP_API_KEY or pass --api-key")
 
     try:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         client = Client(a.url, a.api_key, a.timeout)
         samples = {t: [] for t in CANONICAL}
+        sizes = {t: [] for t in CANONICAL}
         counts = {"ok": 0, "incomplete": 0, "error": 0}
+
+        work = []
         for tool in CANONICAL:
             for i in range(a.calls):
-                ms, status = client.call(tool, fixture_args(repos[i % len(repos)])[tool])
+                work.append((tool, repos[i % len(repos)]))
+        if a.concurrency == 1:
+            for tool, repo in work:
+                ms, status, size = client.call(tool, fixture_args(repo)[tool])
                 samples[tool].append((ms, status))
+                sizes[tool].append(size)
                 counts[status] += 1
+        else:
+            def one(tool, repo):
+                # Separate session per worker — MCP session headers are not thread-safe.
+                worker = Client(a.url, a.api_key, a.timeout)
+                return tool, worker.call(tool, fixture_args(repo)[tool])
+            with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
+                futures = [pool.submit(one, tool, repo) for tool, repo in work]
+                for fut in as_completed(futures):
+                    tool, (ms, status, size) = fut.result()
+                    samples[tool].append((ms, status))
+                    sizes[tool].append(size)
+                    counts[status] += 1
         legacy = {}
         for tool in LEGACY:
-            _, status = client.call(tool, fixture_args(repos[0])[tool])
+            _, status, _ = client.call(tool, fixture_args(repos[0])[tool])
             legacy[tool] = status
     except AuthError as e:
         print(f"FAIL (auth): {e}", file=sys.stderr)
@@ -176,19 +201,24 @@ def main():
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
 
-    print(f"{'tool':<18}{'n':>4}{'p50':>9}{'p95':>9}{'p99':>9}{'err':>5}{'inc':>5}  (ms)")
+    print(f"{'tool':<18}{'n':>4}{'p50':>9}{'p95':>9}{'p99':>9}{'err':>5}{'inc':>5}{'sz_p95':>9}  (ms / bytes)")
     for tool in CANONICAL:
         vals = sorted(ms for ms, _ in samples[tool])
         st = [s for _, s in samples[tool]]
+        sz = sorted(sizes[tool])
         print(f"{tool:<18}{len(vals):>4}{pct(vals, 50):>9.1f}{pct(vals, 95):>9.1f}"
-              f"{pct(vals, 99):>9.1f}{st.count('error'):>5}{st.count('incomplete'):>5}")
+              f"{pct(vals, 99):>9.1f}{st.count('error'):>5}{st.count('incomplete'):>5}"
+              f"{pct(sz, 95):>9.0f}")
     total = sum(counts.values())
-    print(f"\noverall: calls={total} error_rate={counts['error'] / total:.1%} "
-          f"incomplete_rate={counts['incomplete'] / total:.1%}")
+    all_ms = sorted(ms for tool in CANONICAL for ms, _ in samples[tool])
+    print(f"\noverall: calls={total} concurrency={a.concurrency} "
+          f"p50={pct(all_ms, 50):.1f}ms p95={pct(all_ms, 95):.1f}ms p99={pct(all_ms, 99):.1f}ms "
+          f"error_rate={counts['error'] / total:.1%} incomplete_rate={counts['incomplete'] / total:.1%}")
+    print(f"HLD bounded MCP target: p95 <= 300ms → {'PASS' if pct(all_ms, 95) <= 300 else 'FAIL (baseline / non-prod)'}")
     print("legacy presence (1 call each; 'error' includes tool-level errors, not only absence):")
     for tool, status in legacy.items():
         print(f"  {tool:<16}{status}")
-    print("Local probe only; not production acceptance evidence.")
+    print("Local/disposable probe only; not production-scale certification evidence.")
     return 1 if counts["error"] == total else 0
 
 

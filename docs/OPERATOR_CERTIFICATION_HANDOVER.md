@@ -182,6 +182,23 @@ bash scripts/pitr-restore-drill.sh
 
 ---
 
+## 8. External SCIP producer wiring (operator-owned)
+
+**Verified locally/CI (no manual inbox placement):**  
+`Push/PR → durable outbox request → scripts/ci/scip-outbox-producer.sh → scripts/ci/run-isolated-scip-java.sh → inbox → late poll → reindex → MCP precise`.
+
+**Exact remaining configuration for real EXTERNAL_CI**
+1. Mount `CODE_CONTEXT_SCIP_REQUEST_OUTBOX` and `CODE_CONTEXT_SCIP_INBOX` as shared volumes between the app and the CI producer worker.
+2. Provision digest-pinned jars (`tools/scip-java-0.14.2` or equivalent) and the pinned Temurin image used by `run-isolated-scip-java.sh`.
+3. On each fulfilled request, check out the exact commit into `SCIP_SOURCE_ROOT` and run `scripts/ci/scip-outbox-producer.sh` (or the org’s equivalent worker invoking the same runner).
+4. Confirm `GET /api/index-jobs/scip/{owner}/{name}/{commit}` reaches `INGESTED` and MCP `symbol`/`neighbors` `precise.status=AVAILABLE_FOR_INDEXED_DOCUMENTS`.
+
+**Acceptance:** producer path above without hand-copying `.scip` files; multi-repo outbox skips non-matching HEAD checkouts.
+
+**Rollback:** leave producer mode `external` with empty inbox; AST/Kotlin/Graphify intelligence remains.
+
+---
+
 ## Explicit non-goals
 - MultiRepo-Code-Review-Agent MCP migration (separate assignment).
 - Kotlin SCIP generation (unsupported; Kotlin compiler analysis retained).

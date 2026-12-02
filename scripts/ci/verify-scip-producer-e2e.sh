@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# End-to-end producer verification without manual fixture placement into the inbox.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+
+tools="${CCP_SCIP_TOOL_DIR:-$root/tools/scip-java-0.14.2}"
+bash "$root/scripts/ci/fetch-scip-java-tools.sh" "$tools"
+
+repo_uuid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+commit_dir="$work/src"
+mkdir -p "$commit_dir/src/main/java" "$work/outbox/$repo_uuid" "$work/inbox"
+cat > "$commit_dir/src/main/java/RevisionMarker.java" <<'EOF'
+class RevisionMarker {
+  String version() { return "historicalBeacon"; }
+  String convert(String raw) { return raw == null ? "" : raw.trim(); }
+  String convert(Integer n) { return n == null ? "0" : Integer.toString(n); }
+}
+EOF
+git -C "$commit_dir" init -q
+git -C "$commit_dir" config user.email "scip@example"
+git -C "$commit_dir" config user.name "scip"
+git -C "$commit_dir" add .
+git -C "$commit_dir" commit -qm "marker"
+commit="$(git -C "$commit_dir" rev-parse HEAD)"
+
+cat > "$work/outbox/$repo_uuid/$commit.request.json" <<EOF
+{"repositoryId":"$repo_uuid","commit":"$commit","scipJavaVersion":"0.14.2","producer":"EXTERNAL_CI","runner":"scripts/ci/run-isolated-scip-java.sh"}
+EOF
+
+export SCIP_REQUEST_OUTBOX="$work/outbox"
+export SCIP_INBOX="$work/inbox"
+export SCIP_TOOL_DIRECTORY="$tools"
+export SCIP_SOURCE_ROOT="$commit_dir"
+export SCIP_JAVA_FILES="src/main/java/RevisionMarker.java"
+bash "$root/scripts/ci/scip-outbox-producer.sh"
+
+test -s "$work/inbox/$repo_uuid/$commit.scip"
+test -s "$work/inbox/$repo_uuid/$commit.json"
+python3 - <<PY
+import json,hashlib,pathlib
+repo=pathlib.Path("$work/inbox/$repo_uuid")
+commit="$commit"
+artifact=(repo/f"{commit}.scip").read_bytes()
+manifest=json.loads((repo/f"{commit}.json").read_text())
+assert manifest["commit"]==commit
+assert manifest["scipJavaVersion"]=="0.14.2"
+assert hashlib.sha256(artifact).hexdigest()==manifest["sha256"]
+assert "src/main/java/RevisionMarker.java" in manifest["blobs"]
+assert len(artifact)>0
+print("SCIP_PRODUCER_E2E_OK", manifest["sha256"], "bytes", len(artifact))
+PY
