@@ -6,10 +6,10 @@ Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable
 | Field | Value |
 |---|---|
 | Branch | `codex/production-context-evolution` |
-| Local/remote HEAD | pending verification-gap commit (prior tip `30e160e`) |
-| Last green mandatory CI SHA | `305398a9d707bedd31dab8ba0da335d297c86ec0` |
-| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46930347520 |
-| Exact CI tests | 408 passed, 0 failed, 0 error, 0 skipped (pre-verification-gap); new SHA CI pending |
+| Local/remote HEAD | `0993498bd37a6d295a11ed17102e2bcbde9af73f` |
+| Last green mandatory CI SHA | `0993498bd37a6d295a11ed17102e2bcbde9af73f` |
+| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46937467066 |
+| Exact CI tests | Unit 389 + SharedLibraryImpactPostgresIT 5 + producer E2E + remaining IT gates; 0 failed / 0 error / 0 skipped |
 | Overall decision | **CONDITIONAL GO** (feature-branch acceptance; not production deploy) |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
 | Operator handover | `docs/OPERATOR_CERTIFICATION_HANDOVER.md` |
