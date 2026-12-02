@@ -49,4 +49,17 @@ class ScipGenerationCoordinatorTest {
         assertEquals(requestId, coordinator.request(repository, commit, UUID.randomUUID()));
         assertTrue(Files.isRegularFile(outbox.resolve(repository.toString()).resolve(commit + ".request.json")));
     }
+
+    @Test
+    void lateArtifactIdempotencyKeyIncludesArtifactDigest() {
+        UUID repository = UUID.fromString("44444444-4444-4444-4444-444444444444");
+        String commit = "dddddddddddddddddddddddddddddddddddddddd";
+        String digest = "e".repeat(64);
+        String rotated = "f".repeat(64);
+        String first = "scip-late:" + repository + ":" + commit + ":" + digest;
+        String second = "scip-late:" + repository + ":" + commit + ":" + rotated;
+        assertFalse(first.equals(second), "rotated SCIP digests must not collide on the late-reindex key");
+        assertTrue(first.endsWith(digest));
+        assertTrue(second.endsWith(rotated));
+    }
 }

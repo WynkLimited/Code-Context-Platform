@@ -155,27 +155,31 @@ public class ScipGenerationCoordinator {
                        SET state='READY',artifact_sha256=?,error=NULL,updated_at=now()
                      WHERE id=? AND state IN ('REQUESTED','READY')
                     """, artifact.fingerprint(), row.get("id"));
-                boolean needsReindex = Boolean.TRUE.equals(jdbc.queryForObject("""
+                String fingerprint = artifact.fingerprint();
+                boolean needsIsolated = Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(
                       SELECT 1 FROM index_generations g
                        WHERE g.repository_id=? AND g.commit_sha=?
+                         AND g.isolated_snapshot AND g.snapshot_ready
+                         AND (g.scip_fingerprint IS DISTINCT FROM ?))
+                    """, Boolean.class, repository, commit, fingerprint));
+                boolean needsDefaultPath = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(
+                      SELECT 1 FROM index_generations g
+                       WHERE g.repository_id=? AND g.commit_sha=?
+                         AND NOT g.isolated_snapshot
                          AND (g.published OR g.snapshot_ready)
                          AND (g.scip_fingerprint IS DISTINCT FROM ?))
-                    """, Boolean.class, repository, commit, artifact.fingerprint()));
-                if (needsReindex) {
-                    boolean isolated = Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS(
-                          SELECT 1 FROM index_generations
-                           WHERE repository_id=? AND commit_sha=? AND isolated_snapshot AND snapshot_ready)
-                        """, Boolean.class, repository, commit));
-                    if (isolated) indexing.enqueueSnapshot(repository, commit);
-                    else {
-                        var identity = jdbc.queryForList("SELECT owner,name FROM repositories WHERE id=?", repository);
-                        if (!identity.isEmpty()) {
-                            indexing.enqueue((String) identity.getFirst().get("owner"),
-                                    (String) identity.getFirst().get("name"), commit,
-                                    "scip-late:" + repository + ":" + commit);
-                        }
+                    """, Boolean.class, repository, commit, fingerprint));
+                // Isolated PR/snapshot generations and default-path generations must both receive late SCIP.
+                if (needsIsolated) indexing.enqueueSnapshot(repository, commit);
+                if (needsDefaultPath) {
+                    var identity = jdbc.queryForList("SELECT owner,name FROM repositories WHERE id=?", repository);
+                    if (!identity.isEmpty()) {
+                        // Include artifact digest so rotated SCIP for the same commit can re-enqueue.
+                        indexing.enqueue((String) identity.getFirst().get("owner"),
+                                (String) identity.getFirst().get("name"), commit,
+                                "scip-late:" + repository + ":" + commit + ":" + fingerprint);
                     }
                 }
             } catch (Exception failure) {

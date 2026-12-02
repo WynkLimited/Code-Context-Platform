@@ -975,6 +975,8 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
                 "consumerCommits",Map.of("Fixture/kotlin-consumer-k",kotlinPinnedCommit,
                         "Fixture/kotlin-consumer-j",javaPinnedCommit,"Fixture/kotlin-consumer-ok",kotlinUpgradedCommit))));
         assertEquals(beforeSha,exactImpact.path("beforeCommit").asText());
+        assertEquals("EXPLICIT_COMMITS",exactImpact.path("consumerScope").asText(),exactImpact.toString());
+        assertEquals("CALLER_SUPPLIED",exactImpact.path("revisionPolicy").asText(),exactImpact.toString());
         assertEquals(3,exactImpact.path("semanticMethodImpacts").size(),exactImpact.toString());
 
         JsonNode kotlinConvertImpact = null, javaConvertImpact = null, javaEntryImpact = null;

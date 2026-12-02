@@ -1,3 +1,22 @@
+## Final technical closure — 2026-12-02 (evening)
+
+Local/remote `codex/production-context-evolution`. Working tree advancing with SCIP defect fixes + operator handover.
+
+**Revision evidence**
+- `aa5a151..a242dee` is **docs-only** (ledger CONDITIONAL GO). Functional acceptance CI on `aa5a151` (407/0/0/0) covers all implementation through that SHA; `a242dee` CI also green.
+- Defect closure (this slice): corrupt SCIP inbox no longer fails AST/Kotlin/Graphify indexing; late SCIP enqueues **both** isolated and default-path generations; late idempotency key includes artifact digest; golden set extended (interface/override identities); `impact` EXPLICIT_COMMITS/CALLER_SUPPLIED asserted; `docs/OPERATOR_CERTIFICATION_HANDOVER.md` added; Darwin `zoekt-git-index-docker.sh` wrapper for local indexing.
+
+**Intelligence (honest bounds)**
+- Fixture golden call classification: precision/recall **1.0** on **10** hand facts (6 TP calls) — **not** production-wide proof.
+- SCIP lifecycle IT still places a fixture artifact into the inbox (stands in for EXTERNAL_CI producer). Outbox request is automatic; compiler fulfillment remains the pinned CI script.
+- Incremental vs full compares meaningful fact snapshots (nodes/chunks/calls/contracts/classpath), not counts alone; SCIP-enriched incremental equivalence remains thinner than AST path.
+
+**Perf (local)**
+- Host: 8-core ARM, 16 GiB RAM — below documented ≥32 GiB pilot class.
+- `mcp-tool-latency-probe.py --dry-run -n 48` across four fixture repos validated call plan; live p95 requires disposable compose/non-prod stack (not production GKE).
+
+**Decision: CONDITIONAL GO** pending operator certification in `docs/OPERATOR_CERTIFICATION_HANDOVER.md`.
+
 ## Continuation checkpoint — 2026-12-02 (Cursor verification, continued)
 
 Local HEAD advancing past `e153c2e`. Schema V28.

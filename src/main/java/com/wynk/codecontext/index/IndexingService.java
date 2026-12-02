@@ -246,7 +246,14 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                     publishReadiness(repo.id(),repositorySnapshot.revision(),textGeneration,lease,Readiness.TEXT);
                 }
             }
-            var scip=ScipArtifact.load(scipInbox,repo.id(),sha,objectMapper);
+            // Corrupt or mismatched inbox artifacts must not fail AST/Kotlin/Graphify indexing.
+            ScipArtifact scip=null;
+            try {
+                scip=ScipArtifact.load(scipInbox,repo.id(),sha,objectMapper);
+            } catch(Exception scipFailure) {
+                LOGGER.warn("scip.artifact.ignored repository={} commit={} cause={}",
+                        repo.key(),sha,AuditRedaction.redact(scipFailure.toString()));
+            }
             EmbeddingSpace embeddingSpace=EmbeddingSpace.current(embeddings,props.embeddingDimensions());
             String published=jdbc.query("SELECT commit_sha FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getString(1),repo.id()).stream().findFirst().orElse(null);
             String publishedSpace=jdbc.query("SELECT embedding_fingerprint FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getString(1),repo.id()).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);

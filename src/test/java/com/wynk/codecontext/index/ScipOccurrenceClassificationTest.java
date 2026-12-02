@@ -41,7 +41,12 @@ class ScipOccurrenceClassificationTest {
                 new GoldenFact("scip-typescript npm . . `x`/`y`#`z`().", 0x8, ExpectedKind.UNRESOLVED, null),
                 // Definition + read remains reference-like for reconciler call enrichment.
                 new GoldenFact("scip-java maven . . `org/acme`/`Money`#`convert`(`java/lang/String`).",
-                        0x9, ExpectedKind.CALL, "org.acme.Money#convert(java.lang.String)")
+                        0x9, ExpectedKind.CALL, "org.acme.Money#convert(java.lang.String)"),
+                // Interface / inheritance-shaped identities must stay method-like and distinct.
+                new GoldenFact("scip-java maven . . `org/acme`/`Payable`#`settle`().",
+                        0x8, ExpectedKind.CALL, "org.acme.Payable#settle()"),
+                new GoldenFact("scip-java maven . . `org/acme`/`RefundableMoney`#`convert`(`java/lang/String`).",
+                        0x8, ExpectedKind.CALL, "org.acme.RefundableMoney#convert(java.lang.String)")
         );
 
         int tp = 0, fp = 0, fn = 0;
@@ -99,8 +104,8 @@ class ScipOccurrenceClassificationTest {
         assertEquals(0, fn, "false-negative call classifications: " + expectedCalls);
         assertEquals(1.0, precision, 1e-9);
         assertEquals(1.0, recall, 1e-9);
-        assertEquals(4, tp);
-        assertEquals(6, identity.size());
+        assertEquals(6, tp);
+        assertEquals(8, identity.size());
         assertEquals(6, ScipJavaSymbol.astLine(5));
     }
 

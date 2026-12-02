@@ -12,6 +12,7 @@ Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable
 | Exact CI tests | 407 passed, 0 failed, 0 error, 0 skipped (388 unit + 19 postgres-integration) |
 | Overall decision | **CONDITIONAL GO** (feature-branch acceptance; not production deploy) |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
+| Operator handover | `docs/OPERATOR_CERTIFICATION_HANDOVER.md` |
 | Reference repo (read-only) | `WynkLimited/MultiRepo-Code-Review-Agent` (MCP migration out of scope) |
 
 Status vocabulary (this ledger):  
