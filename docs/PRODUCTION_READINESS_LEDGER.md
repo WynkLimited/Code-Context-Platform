@@ -6,10 +6,10 @@ Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable
 | Field | Value |
 |---|---|
 | Branch | `codex/production-context-evolution` |
-| Local/remote HEAD | `aa5a151d35c513c9a827794f72d7bc24daab5e8d` |
-| Last green mandatory CI SHA | `aa5a151d35c513c9a827794f72d7bc24daab5e8d` |
-| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46879747706 |
-| Exact CI tests | 407 passed, 0 failed, 0 error, 0 skipped (388 unit + 19 postgres-integration) |
+| Local/remote HEAD | `305398a9d707bedd31dab8ba0da335d297c86ec0` |
+| Last green mandatory CI SHA | `305398a9d707bedd31dab8ba0da335d297c86ec0` |
+| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46930347520 |
+| Exact CI tests | 408 passed, 0 failed, 0 error, 0 skipped (`aa5a151` functional baseline was 407) |
 | Overall decision | **CONDITIONAL GO** (feature-branch acceptance; not production deploy) |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
 | Operator handover | `docs/OPERATOR_CERTIFICATION_HANDOVER.md` |
