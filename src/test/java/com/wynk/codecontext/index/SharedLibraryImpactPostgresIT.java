@@ -63,6 +63,7 @@ class SharedLibraryImpactPostgresIT {
     @Autowired RepositoryStore repositories;
     @Autowired PostgresContractIndexStore contractIndexes;
     @Autowired IndexingService indexing;
+    @Autowired ScipGenerationCoordinator scipGeneration;
     @Autowired RepositoryIndexLeaseManager repositoryIndexLeases;
     @Autowired ConsumerContractIndexRefresher contractRefresher;
     @Autowired JsonMapper json;
@@ -96,6 +97,8 @@ class SharedLibraryImpactPostgresIT {
             catch(Exception failure){throw new IllegalStateException("could not read pinned oasdiff fixture",failure);}
         });
         registry.add("code-context.scip-inbox", () -> ROOT.resolve("trusted-scip").toString());
+        registry.add("code-context.scip-request-outbox", () -> ROOT.resolve("scip-outbox").toString());
+        registry.add("code-context.scip-producer-mode", () -> "external");
         registry.add("code-context.zoekt-index-root", () -> System.getenv().getOrDefault("ZOEKT_INDEX_ROOT", ROOT.resolve("zoekt").toString()));
         registry.add("code-context.zoekt.indexer", () -> System.getenv().getOrDefault("ZOEKT_INDEXER", "zoekt-git-index"));
         registry.add("code-context.zoekt.webserver", () -> System.getenv().getOrDefault("ZOEKT_WEB_SERVER", "http://localhost:6070"));
@@ -362,6 +365,17 @@ class SharedLibraryImpactPostgresIT {
         assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM maven_module_classpaths cp JOIN index_generations g ON g.id=cp.generation_id WHERE cp.repository_id=? AND cp.version='1.0' AND g.published=false",Integer.class,provider));
         assertTrue(jdbc.queryForObject("SELECT count(*) FROM maven_module_classpaths WHERE repository_id=? AND resolution_status='RESOLVED' AND version='2.0'", Integer.class, provider) > 0);
         assertTrue(jdbc.queryForObject("SELECT count(*) FROM maven_module_dependencies WHERE generation_id IN (SELECT generation_id FROM maven_module_classpaths WHERE repository_id=?) AND artifact_id='common-library' AND version IN ('1.0','2.0')", Integer.class, consumerA) > 0);
+
+        String providerV2Commit=repositories.currentCommit(provider).orElseThrow();
+        var autoImpact=structuredToolPayload(new LifecycleMcp(API_KEY).tool("impact",Map.of(
+                "repository","Fixture/common-library","baseCommit",providerV1Commit,"headCommit",providerV2Commit)));
+        assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",autoImpact.path("consumerScope").asText(),autoImpact.toString());
+        assertEquals("PUBLISHED_DEFAULT_BRANCH",autoImpact.path("revisionPolicy").asText(),autoImpact.toString());
+        assertTrue(autoImpact.path("semanticMethodImpacts").size()>=2,autoImpact.toString());
+        assertTrue(autoImpact.path("resolvedConsumerRevisions").isArray(),autoImpact.toString());
+        assertFalse(autoImpact.path("resolvedConsumerRevisions").isEmpty(),autoImpact.toString());
+        assertTrue(jdbc.queryForObject("SELECT count(*) FROM scip_generation_requests WHERE repository_id=? AND commit_sha=?",
+                Integer.class,provider,providerV2Commit)>0,"push indexing must enqueue a durable SCIP generation request");
 
         JsonNode mcpResult = mcpImpactCall("Fixture/common-library");
         assertFalse(mcpResult.path("isError").asBoolean(false), mcpResult.toString());
@@ -1046,6 +1060,11 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         String currentCommit=repositories.currentCommit(repository).orElseThrow();
         assertNotEquals(currentCommit,historical);
 
+        assertTrue(jdbc.queryForObject("SELECT count(*) FROM scip_generation_requests WHERE repository_id=? AND commit_sha=?",
+                Integer.class,repository,currentCommit)>0,"default-branch indexing must request SCIP without manual placement");
+        assertTrue(Files.isRegularFile(ROOT.resolve("scip-outbox").resolve(repository.toString()).resolve(currentCommit+".request.json")),
+                "trusted CI producers must receive a durable request descriptor");
+
         var inbox=Files.createDirectories(ROOT.resolve("trusted-scip").resolve(repository.toString()));
         byte[] artifact;
         try(var fixture=getClass().getResourceAsStream("/scip/revision-marker.scip")) {
@@ -1057,22 +1076,53 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         try(Git git=Git.open(source.toFile())) {
             blob=git.getRepository().resolve(historical+":"+path).name();
         }
-        Files.write(inbox.resolve(historical+".scip"),artifact);
-        Files.writeString(inbox.resolve(historical+".json"),json.writeValueAsString(Map.of(
-                "commit",historical,"scipJavaVersion","0.14.2","sha256",digest,"blobs",Map.of(path,blob))));
         var endpoint=URI.create("http://localhost:"+port+"/api/repositories/"+key+"/snapshots/"+historical);
         var client=HttpClient.newHttpClient();
         var forbidden=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key","isolated-integration-token")
                 .POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
         assertEquals(404,forbidden.statusCode());
-        for(int attempt=0;attempt<2;attempt++) {
-            var accepted=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key",API_KEY)
-                    .POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
-            assertEquals(202,accepted.statusCode(),accepted.body());
-            awaitSucceeded(UUID.fromString(json.readTree(accepted.body()).path("jobId").asText()),name);
+        // First snapshot without an inbox artifact: indexing succeeds and SCIP remains unavailable.
+        var cold=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key",API_KEY)
+                .POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(202,cold.statusCode(),cold.body());
+        awaitSucceeded(UUID.fromString(json.readTree(cold.body()).path("jobId").asText()),name);
+        assertNull(jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE repository_id=? AND commit_sha=? AND snapshot_ready ORDER BY generation DESC LIMIT 1",
+                String.class,repository,historical));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM scip_generation_requests WHERE repository_id=? AND commit_sha=?",
+                Integer.class,repository,historical));
+        // Late artifact delivery must reindex the exact revision through the durable job queue.
+        Files.write(inbox.resolve(historical+".scip"),artifact);
+        Files.writeString(inbox.resolve(historical+".json"),json.writeValueAsString(Map.of(
+                "commit",historical,"scipJavaVersion","0.14.2","sha256",digest,"blobs",Map.of(path,blob),
+                "producer","ci-fixture","dependencyFingerprint","fixture-deps")));
+        int jobsBeforeLate=jdbc.queryForObject("""
+            SELECT count(*) FROM index_jobs WHERE repository_id=? AND commit_sha=? AND isolated_snapshot
+            """,Integer.class,repository,historical);
+        scipGeneration.pollLateArtifacts();
+        long lateDeadline=System.nanoTime()+java.time.Duration.ofSeconds(30).toNanos();
+        UUID lateJob=null;
+        while(System.nanoTime()<lateDeadline) {
+            var jobs=jdbc.query("""
+                SELECT id FROM index_jobs WHERE repository_id=? AND commit_sha=? AND isolated_snapshot
+                ORDER BY created_at DESC
+                """,(rs,n)->rs.getObject(1,UUID.class),repository,historical);
+            if(jobs.size()>jobsBeforeLate){lateJob=jobs.getFirst();break;}
+            Thread.sleep(100);
         }
+        assertNotNull(lateJob,"late SCIP artifact must enqueue a reindex job");
+        awaitSucceeded(lateJob,name);
+        assertEquals(digest,jdbc.queryForObject("""
+            SELECT scip_fingerprint FROM index_generations WHERE repository_id=? AND commit_sha=? AND snapshot_ready
+            ORDER BY generation DESC LIMIT 1
+            """,String.class,repository,historical));
+        assertEquals("INGESTED",jdbc.queryForObject("SELECT state FROM scip_generation_requests WHERE repository_id=? AND commit_sha=?",
+                String.class,repository,historical));
+        var accepted=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key",API_KEY)
+                .POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(202,accepted.statusCode(),accepted.body());
+        awaitSucceeded(UUID.fromString(json.readTree(accepted.body()).path("jobId").asText()),name);
         assertEquals(current,repositories.currentGeneration(repository).orElseThrow());
-        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM index_generations WHERE repository_id=? AND snapshot_ready",Integer.class,repository));
+        assertTrue(jdbc.queryForObject("SELECT count(*) FROM index_generations WHERE repository_id=? AND snapshot_ready",Integer.class,repository)>=1);
 
         var mcp=new LifecycleMcp(API_KEY);
         var exact=structuredToolPayload(mcp.tool("read",Map.of("repository",key,"path",path,"commit",historical)));
@@ -1157,7 +1207,17 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertEquals(2,jdbc.queryForObject("""
             SELECT count(*) FROM snapshot_pull_requests WHERE repository_id=? AND state='OPEN' AND merge_base=?
             """,Integer.class,repository,historical));
-        assertEquals("CLOSED",pullEvent(key,10,historical,currentCommit,"closed",now.plusSeconds(1)).path("state").asText());
+        var closed=pullEvent(key,10,historical,currentCommit,"closed",now.plusSeconds(1),currentCommit,true);
+        assertEquals("CLOSED",closed.path("state").asText());
+        assertEquals(currentCommit,closed.path("mergeResultCommit").asText(),closed.toString());
+        awaitSucceeded(UUID.fromString(closed.path("mergeResultJobId").asText()),name);
+        assertEquals(currentCommit,jdbc.queryForObject("""
+            SELECT merge_result_commit FROM snapshot_pull_requests WHERE repository_id=? AND pull_number=10
+            """,String.class,repository));
+        var closedContext=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"pullNumber",10)));
+        assertEquals("CLOSED",closedContext.path("status").asText(),closedContext.toString());
+        assertEquals("READY",closedContext.path("mergeResultSnapshot").path("status").asText(),closedContext.toString());
+        assertEquals(currentCommit,closedContext.path("mergeResultSnapshot").path("commit").asText());
         assertFalse(pullEvent(key,10,historical,currentCommit,"opened",now).path("accepted").asBoolean());
         assertEquals(current,repositories.currentGeneration(repository).orElseThrow());
 
@@ -1220,9 +1280,19 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
     }
 
     private JsonNode pullEvent(String key,int number,String base,String head,String action,Instant updated)throws Exception {
+        return pullEvent(key,number,base,head,action,updated,null,false);
+    }
+
+    private JsonNode pullEvent(String key,int number,String base,String head,String action,Instant updated,
+                               String mergeCommit,boolean merged)throws Exception {
+        var pull=new java.util.LinkedHashMap<String,Object>();
+        pull.put("base",Map.of("sha",base,"repo",Map.of("full_name",key)));
+        pull.put("head",Map.of("sha",head));
+        pull.put("updated_at",updated.toString());
+        pull.put("merged",merged);
+        if(mergeCommit!=null)pull.put("merge_commit_sha",mergeCommit);
         return githubSnapshotEvent("pull_request",Map.of("repository",Map.of("full_name",key),"action",action,"number",number,
-                "pull_request",Map.of("base",Map.of("sha",base,"repo",Map.of("full_name",key)),"head",Map.of("sha",head),
-                        "updated_at",updated.toString())));
+                "pull_request",pull));
     }
 
     private JsonNode githubSnapshotEvent(String event,Map<String,Object> payload)throws Exception {
@@ -1700,6 +1770,20 @@ FROM semantic_call_sites WHERE id=?
         assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM generation_files WHERE generation_id=? AND file_path='src/main/java/app/Temporary.java'",Integer.class,changedGeneration));
         Set<String> changedChunkHashes=new java.util.HashSet<>(jdbc.queryForList("SELECT content_hash FROM code_chunks WHERE generation_id=? AND file_path='src/main/java/app/ConsumerC.java'",String.class,changedGeneration));
         assertTrue(changedChunkHashes.size()>0,"changed Java method must be chunked again");
+        assertTrue(jdbc.queryForObject("SELECT count(*) FROM semantic_file_fingerprints WHERE generation_id=?",Integer.class,changedGeneration)>0,
+                "dependency-aware semantic fingerprints must persist for Java files");
+        assertTrue(jdbc.queryForObject("""
+            SELECT count(*) FROM semantic_call_sites
+             WHERE generation_id=? AND file_path='src/main/java/app/ConsumerJavaPeer.java'
+               AND evidence LIKE '%SEMANTIC_REUSED%'
+            """,Integer.class,changedGeneration)>0,
+                "unchanged Java peer file must reuse prior semantic call evidence under matching classpath fingerprint");
+        assertEquals(0,jdbc.queryForObject("""
+            SELECT count(*) FROM semantic_call_sites
+             WHERE generation_id=? AND file_path='src/main/java/app/ConsumerC.java'
+               AND evidence LIKE '%SEMANTIC_REUSED%'
+            """,Integer.class,changedGeneration),
+                "edited Java file must be reanalyzed rather than copied from the prior generation");
 
         Files.delete(temporaryFile);
         try(Git git=Git.open(consumerSource.toFile())){commit(git,"incremental source deletion");}
