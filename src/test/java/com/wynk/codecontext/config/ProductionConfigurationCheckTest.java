@@ -18,6 +18,10 @@ class ProductionConfigurationCheckTest {
         environment.withProperty("GITHUB_APP_CLIENT_ID","fixture-client-id");
         assertThrows(IllegalStateException.class,()->guard.productionSettings(environment,properties).run(new org.springframework.boot.DefaultApplicationArguments(new String[0])));
         environment.withProperty("GITHUB_APP_PRIVATE_KEY_FILE","/run/secrets/operator-app-key.pem");
+        assertThrows(IllegalStateException.class,()->guard.productionSettings(environment,properties).run(new org.springframework.boot.DefaultApplicationArguments(new String[0])));
+        environment.withProperty("MCP_JWT_ISSUER","https://issuer.example")
+                .withProperty("MCP_JWT_AUDIENCE","code-context")
+                .withProperty("MCP_JWT_PUBLIC_JWKS_FILE","/run/secrets/mcp-public-jwks.json");
         assertDoesNotThrow(()->guard.productionSettings(environment,properties).run(new org.springframework.boot.DefaultApplicationArguments(new String[0])));
     }
     @Test

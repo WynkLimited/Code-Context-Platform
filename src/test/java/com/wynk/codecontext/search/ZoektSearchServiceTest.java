@@ -157,7 +157,7 @@ class ZoektSearchServiceTest {
             @Override public List<RepositoryRecord> findAccessible(String team) {
                 return "team-a".equals(team) ? List.of(allowed) : List.of();
             }
-            @Override public Optional<GenerationRevision> resolveGeneration(String team, UUID repositoryId, String commit) {
+            @Override public Optional<GenerationRevision> resolveGeneration(String team, UUID repositoryId, String commit, Capability capability) {
                 assertEquals("team-a",team);
                 assertEquals(REPOSITORY_ID,repositoryId);
                 return commit == null || COMMIT.equals(commit)

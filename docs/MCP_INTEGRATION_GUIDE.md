@@ -4,7 +4,7 @@
 
 - Protocol: Streamable HTTP MCP (`spring.ai.mcp.server.protocol=STREAMABLE`)
 - Path: `/mcp` (configurable via `spring.ai.mcp.server.streamable-http.mcp-endpoint`)
-- Auth: `X-API-Key: <team-api-key>`
+- Production MCP uses a short-lived `Authorization: Bearer <access-token>` with the configured audience. Local compatibility mode accepts `X-API-Key: <team-api-key>`.
 
 ## Tools
 
@@ -23,25 +23,46 @@ Send an authenticated `POST /api/repositories/{owner}/{name}/snapshots/{commit}`
 
 | Tool | Revision parameters and evidence |
 |---|---|
-| `search`, `read`, `symbol`, `neighbors` | Repository and optional exact `commit`. Omitting the commit selects the published default branch. |
-| `semantic_search` | The legacy result format accepts an optional `commit` alongside a repository. |
-| `history` | Bounded first-parent Git history with commit IDs, authors, timestamps and subjects. |
-| `contract_diff` | Required exact `beforeCommit` and `afterCommit`, extractor coverage and paginated compatibility changes. |
-| `impact` | Existing published default-branch contract and consumer impact analysis. |
-| `pr_context` | Caller-supplied exact `baseCommit` and `headCommit`, Git merge-base evidence, paginated indexed file changes, definitions in changed files and contract comparison. |
+| `search`, `read`, `symbol`, `neighbors` | Repository and optional `commit` containing an exact SHA, `refs/heads/...` or `refs/tags/...`. Omitting it selects the default branch’s published generation. |
+| `semantic_search` | The legacy result format accepts a SHA or full branch or tag ref in `commit` alongside a repository. |
+| `history` | First-parent Git history, or bounded file blame and declared CODEOWNERS evidence with `path`, `startLine` and `endLine`. |
+| `contract_diff` | Exact `beforeCommit` and `afterCommit`, with optional `openApiPath` for oasdiff or explicit Schema Registry versions for registry evidence. |
+| `impact` | Exact provider `baseCommit` and `headCommit`, and a map of consumer repository keys to exact SHAs. Optional `hops` is bounded to 1–3. Omitted revision inputs select the compatibility analysis of published context. |
+| `pr_context` | A tracked `pullNumber` or exact `baseCommit` and `headCommit`. Includes Git merge-base evidence, paginated file changes, definitions, contracts and impact for explicit `consumerCommits`. |
+| `incident_context` | A repository, service, environment and ISO 8601 `asOf` cutoff. Includes deployed SHAs, artifact digests, version transitions and authorized runtime observations. |
 
-For review, queue the base and head commits, then invoke `pr_context` with those SHAs. If it returns `MERGE_BASE_NOT_INDEXED`, queue the reported merge base and repeat. The tool reports when comparison evidence is incomplete, including multiple merge bases and missing PR-specific dependent coverage. The caller supplies PR identity and performs review reasoning.
+For review, queue the base and head commits, then invoke `pr_context` with those SHAs. If it returns `MERGE_BASE_NOT_INDEXED`, queue the reported merge base and repeat. The tool reports when comparison evidence is incomplete, including multiple merge bases and consumers whose exact revisions are unavailable. The caller performs review reasoning.
 
 ## Executable agent examples
 
-Set `CCP_EXAMPLE_API_KEY` to the team key for your endpoint. The writing example searches the default branch. The review example compares already indexed commits and returns evidence for the review agent.
+Set `CCP_EXAMPLE_BEARER` for a production endpoint or `CCP_EXAMPLE_API_KEY` for local compatibility mode. The writing example searches the default branch. The review example compares already indexed commits and returns evidence for the review agent.
 
 ```sh
 python3 scripts/examples/mcp-context.py writing owner/repository 'regex:class Order'
 python3 scripts/examples/mcp-context.py review owner/repository "$BASE_SHA" "$HEAD_SHA"
+python3 scripts/examples/mcp-context.py rca owner/repository service production "$INCIDENT_CUTOFF"
 ```
 
 Pass `--url` before the mode to use a different endpoint. A review-agent migration can bind its Git or provider PR IDs to the exact commit inputs and consume the returned file, definition and contract evidence. Keep the agent's existing review decisions and recover missing evidence using the provider's PR context.
+
+## Revision and evidence producers
+
+- Subscribe GitHub to `push` and `pull_request` deliveries. The branch and tag worker reads the ref advertised by the registered origin. Supported PR lifecycle deliveries carry exact base and head SHAs. Equal provider timestamps with conflicting state produce an explicit ambiguous state.
+- Poll `GET /api/index-jobs/readiness/{owner}/{name}?after=<cursor>` for durable per-repository capability events. Keep the `next` cursor. New isolated snapshots can publish text before embedding initialization. Unqualified legacy queries continue to use the fully published default-branch generation.
+- Use a repository administrator key to submit `PUT /api/repositories/{owner}/{name}/deployments/{id}` with service, environment, commit, artifact digest and start time. Each rollout or rollback uses a separate deployment ID. Close a deployment with `PUT …/deployments/{id}/end`. Multiple deployments can be active simultaneously.
+- The service-graph importer reads a Prometheus range-query export of `traces_service_graph_request_total`. Configure the Collector’s `service_graph` connector with the `deployment.id` span dimension and retain its client and server labels in the query. Run `python3 scripts/ingest-service-graph.py range.json deployments.json --url "$CCP_ORIGIN"` with `CCP_RUNTIME_ADMIN_KEY`. Map each source deployment UUID to its repository in `deployments.json`. Counter resets or missing deployment identity are reported as rejected windows. The importer sends service-level evidence. [OpenTelemetry service-graph connector](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/connector/servicegraphconnector/README.md)
+
+## Precise symbols and contract adapters
+
+Generate SCIP artifacts on a dedicated build worker using `scripts/ci/run-isolated-scip-java.sh`. It uses a digest-pinned Java 21 image, read-only source and tooling, a dedicated output directory, and bounded CPU, memory, temporary space, processes, output and wall time. Networking is disabled. The underlying `scripts/ci/generate-scip-java.sh` pins scip-java 0.14.2 and its compiler dependencies, accepts explicit Java source files, and disables annotation processing. Mount the artifact inbox read-only and set `CODE_CONTEXT_SCIP_INBOX`. Place `<commit>.scip` and `<commit>.json` under the repository UUID. The manifest contains `commit`, `scipJavaVersion`, `sha256`, and `blobs` mapping indexed relative paths to exact Git blob IDs. The platform validates the artifact and reports its SHA-256 with SCIP evidence. The wire descriptor is pinned to upstream SCIP commit `d90524973268a692fb57ca25e41f6c6f73a7ca33`.
+
+Set `CODE_CONTEXT_OASDIFF_EXECUTABLE` and `CODE_CONTEXT_OASDIFF_SHA256` for a checksum-verified oasdiff binary. The current adapter accepts same-document references and rejects external references. The existing extraction and compatibility engine handles repository-relative OpenAPI references on the regular contract diff path.
+
+For registry evidence set `CODE_CONTEXT_SCHEMA_REGISTRY_URL`, `CODE_CONTEXT_SCHEMA_REGISTRY_HOSTS`, and `CODE_CONTEXT_SCHEMA_REGISTRY_BINDINGS`. The bindings are a JSON object mapping repository keys to allowed subject names. Supply `CODE_CONTEXT_SCHEMA_REGISTRY_AUTHORIZATION` using a read-only credential. Request `registrySubject`, `registryBefore` and `registryAfter` together. Results include schema digests, version references within the configured scope and the currently reported policy. The registry lookup does not register schemas.
+
+## Production identity
+
+Configure `MCP_JWT_ISSUER`, `MCP_JWT_AUDIENCE` and `MCP_JWT_PUBLIC_JWKS_FILE`. Tokens use RS256, the `at+jwt` type, a key ID from the public JWKS, a signed `team` claim, and a lifetime of at most 15 minutes. API keys still authorize the management and producer REST endpoints. Kubernetes reads these settings and the public key set from `code-context-secrets`.
 
 ## Agent configuration notes
 

@@ -15,7 +15,11 @@ import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
 @Configuration @EnableWebSecurity
 public class SecurityConfig {
-    @Bean ApiKeyFilter apiKeyFilter(CodeContextProperties p) { return new ApiKeyFilter(p); }
+    @Bean ApiKeyFilter apiKeyFilter(CodeContextProperties p,org.springframework.core.env.Environment environment) {
+        return new ApiKeyFilter(p,McpAudience.load(environment.getProperty("spring.ai.mcp.server.streamable-http.mcp-endpoint","/mcp"),
+                environment.getProperty("MCP_JWT_ISSUER",""),environment.getProperty("MCP_JWT_AUDIENCE",""),
+                environment.getProperty("MCP_JWT_PUBLIC_JWKS_FILE",""),java.time.Clock.systemUTC()));
+    }
     @Bean McpOriginFilter mcpOriginFilter(CodeContextProperties p){return new McpOriginFilter(p);}
     @Bean RateLimitGate rateLimitGate(@Value("${code-context.rate-limit-per-minute:0}") int limitPerMinute,
                                       @Value("${code-context.rate-limit-store:postgres}") String store,

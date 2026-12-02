@@ -19,7 +19,7 @@ class McpToolConfigurationTest {
                 .collect(Collectors.toSet());
 
         Set<String> expected = Set.of("search", "read", "symbol", "neighbors", "semantic_search", "impact",
-                "history", "contract_diff", "pr_context",
+                "history", "contract_diff", "pr_context", "incident_context",
                 "search_code", "read_file", "find_symbol", "get_neighbors", "impact_analysis");
         assertEquals(expected.size(), callbacks.length);
         assertEquals(expected, names);

@@ -8,13 +8,16 @@ import urllib.request
 
 
 class McpClient:
-    def __init__(self, url, key):
+    def __init__(self, url, key=None, bearer=None):
         self.url = url
         self.headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
-            "X-API-Key": key,
         }
+        if bearer:
+            self.headers["Authorization"] = f"Bearer {bearer}"
+        else:
+            self.headers["X-API-Key"] = key
         initialized, response_headers = self.post("initialize", {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
@@ -86,16 +89,28 @@ def main():
     review.add_argument("base_commit")
     review.add_argument("head_commit")
 
+    rca = modes.add_parser("rca", help="Read deployment and service-graph evidence at a fixed cutoff")
+    rca.add_argument("repository")
+    rca.add_argument("service")
+    rca.add_argument("environment")
+    rca.add_argument("as_of", help="ISO 8601 UTC timestamp")
+
     args = parser.parse_args()
     key = os.environ.get("CCP_EXAMPLE_API_KEY")
-    if not key:
-        parser.error("set CCP_EXAMPLE_API_KEY for the selected MCP endpoint")
-    client = McpClient(args.url, key)
+    bearer = os.environ.get("CCP_EXAMPLE_BEARER")
+    if not key and not bearer:
+        parser.error("set CCP_EXAMPLE_BEARER or CCP_EXAMPLE_API_KEY for the selected MCP endpoint")
+    client = McpClient(args.url, key, bearer)
     if args.mode == "writing":
         result = client.tool("search", {"repository": args.repository, "query": args.query})
-    else:
+    elif args.mode == "review":
         result = client.tool("pr_context", {
             "repository": args.repository, "baseCommit": args.base_commit, "headCommit": args.head_commit
+        })
+    else:
+        result = client.tool("incident_context", {
+            "repository": args.repository, "service": args.service,
+            "environment": args.environment, "asOf": args.as_of
         })
     print(json.dumps(result, indent=2))
 

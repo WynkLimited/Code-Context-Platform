@@ -87,19 +87,36 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
     public Optional<UUID> currentGeneration(UUID repositoryId) {
         return jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getObject(1,UUID.class),repositoryId).stream().findFirst();
     }
-    public Optional<GenerationRevision> resolveGeneration(String team, UUID repository, String commit) {
-        if (commit != null && !org.eclipse.jgit.lib.ObjectId.isId(commit)) {
-            throw new IllegalArgumentException("an exact 40-character Git commit is required");
+    public enum Capability { COMPLETE, TEXT, SYMBOLS, EMBEDDINGS }
+
+    public Optional<GenerationRevision> resolveGeneration(String team, UUID repository, String revision) {
+        return resolveGeneration(team,repository,revision,Capability.COMPLETE);
+    }
+
+    public Optional<GenerationRevision> resolveGeneration(String team, UUID repository, String revision, Capability capability) {
+        boolean gitRef=GitRepositoryManager.isSnapshotRef(revision);
+        if (revision != null && !gitRef && !org.eclipse.jgit.lib.ObjectId.isId(revision)) {
+            throw new IllegalArgumentException("an exact Git commit or full branch or tag ref is required");
         }
-        String filter = commit == null ? "g.published" : "(g.snapshot_ready OR g.published) AND g.commit_sha=?";
-        Object[] parameters = commit == null ? new Object[]{team, repository}
-                : new Object[]{team, repository, commit.toLowerCase(java.util.Locale.ROOT)};
+        String flag=switch(capability) {
+            case COMPLETE -> "g.snapshot_ready";
+            case TEXT -> "g.isolated_snapshot AND g.text_ready";
+            case SYMBOLS -> "g.isolated_snapshot AND g.symbols_ready";
+            case EMBEDDINGS -> "g.isolated_snapshot AND g.embeddings_ready";
+        };
+        String revisionFilter=revision==null?"g.published":gitRef?"""
+            (g.published OR (%s)) AND EXISTS (
+                SELECT 1 FROM snapshot_git_references f WHERE f.repository_id=r.id
+                    AND f.repository_revision=r.configuration_revision AND f.git_ref=? AND f.commit_sha=g.commit_sha)
+            """.formatted(flag):"(g.published OR ("+flag+")) AND g.commit_sha=?";
+        Object[] parameters=revision==null?new Object[]{team,repository}
+                :new Object[]{team,repository,gitRef?revision:revision.toLowerCase(java.util.Locale.ROOT)};
         return jdbc.query("""
             SELECT g.id,g.commit_sha FROM index_generations g
             JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
             JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
             WHERE r.id=? AND
-            """ + filter + " ORDER BY g.generation DESC LIMIT 1",
+            """ + revisionFilter + " ORDER BY g.generation DESC LIMIT 1",
             (rs,n) -> new GenerationRevision(rs.getObject(1,UUID.class),rs.getString(2)),parameters)
                 .stream().findFirst();
     }

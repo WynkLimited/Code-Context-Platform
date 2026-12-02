@@ -77,7 +77,8 @@ public class ZoektSearchService {
         var results = root.putArray("results");
         var errors = root.putArray("errors");
         for (RepositoryRecord repo : allowed) {
-            var revision = repositories.resolveGeneration(team, repo.id(), requestedCommit);
+            var revision = requestedCommit==null?repositories.resolveGeneration(team,repo.id(),null)
+                    :repositories.resolveGeneration(team,repo.id(),requestedCommit,RepositoryStore.Capability.TEXT);
             if (revision.isEmpty()) {
                 if (requestedCommit != null) {
                     var entry = errors.addObject();

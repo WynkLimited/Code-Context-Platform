@@ -19,6 +19,9 @@ public class ProductionConfigurationCheck {
                     throw new IllegalStateException("A read-only GIT_ACCESS_TOKEN or configured GitHub App is required in production");
                 com.wynk.codecontext.security.ApiKeyRoster.requireProductionStrength(p.apiKeys(),"TEAM_API_KEYS");
                 com.wynk.codecontext.security.ApiKeyRoster.requireProductionStrength(p.adminApiKeys(),"ADMIN_API_KEYS");
+                if(java.util.stream.Stream.of("MCP_JWT_ISSUER","MCP_JWT_AUDIENCE","MCP_JWT_PUBLIC_JWKS_FILE")
+                        .anyMatch(name->env.getProperty(name,"").isBlank()))
+                    throw new IllegalStateException("production MCP requires audience-bound bearer authentication");
                 if(p.mcpAllowedOrigins()==null||p.mcpAllowedOrigins().contains("*")||p.mcpAllowedOrigins().isBlank())throw new IllegalStateException("MCP_ALLOWED_ORIGINS must be an explicit exact allowlist");
                 for(String origin:p.mcpAllowedOrigins().split(",")){String value=origin.strip();if(!value.startsWith("https://")&&!value.matches("http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?"))throw new IllegalStateException("production MCP origins must use HTTPS (except loopback)");}
                 if(env.getProperty("spring.datasource.password")==null||env.getProperty("spring.datasource.password").contains("change_me"))throw new IllegalStateException("DATABASE_PASSWORD must be set in production");

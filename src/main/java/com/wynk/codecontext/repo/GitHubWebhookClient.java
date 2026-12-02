@@ -60,7 +60,7 @@ public final class GitHubWebhookClient {
     String mode(){return githubApp!=null&&githubApp.enabled()?"APP":"REPOSITORY";}
     String configurationHash(RepositoryRecord repository) {
         return digest(mode()+"\n"+settings.apiBase()+"\n"+settings.callbackBase()+"\n"+properties.webhookSecret()
-                +"\n"+repository.key()+"\n"+repository.cloneUrl()+"\n"+(githubApp!=null&&githubApp.enabled()?githubApp.configurationIdentity():""));
+                +"\n"+repository.key()+"\n"+repository.cloneUrl()+"\n"+("REPOSITORY".equals(mode())?"push,pull_request":"")+"\n"+(githubApp!=null&&githubApp.enabled()?githubApp.configurationIdentity():""));
     }
     boolean repositoryManagementConfigured(){return !settings.token().isBlank();}
     String expectedRepositoryCallback(RepositoryRecord repository){return callback(repository);}
@@ -104,13 +104,13 @@ public final class GitHubWebhookClient {
             if(hooks.size()<100)break;
             if(page==10)throw new IllegalStateException("Webhook enumeration exceeded its bounded page limit");
         }
-        String body=json.writeValueAsString(Map.of("name","web","active",true,"events",List.of("push"),
+        String body=json.writeValueAsString(Map.of("name","web","active",true,"events",List.of("push","pull_request"),
                 "config",Map.of("url",callback,"content_type","json","insecure_ssl","0","secret",properties.webhookSecret())));
         JsonNode result=exchange.send(existing==null?"POST":"PATCH",approved(base+(existing==null?"":"/"+existing)),body);
         long id=result.path("id").asLong();
         if(id<=0||existing!=null&&id!=existing||!result.path("active").asBoolean()||!callback.equals(result.path("config").path("url").asText())
-                ||!result.path("events").isArray()||!hasPush(result.path("events")))
-            throw new IllegalStateException("GitHub did not confirm the active push webhook");
+                ||!result.path("events").isArray()||!supportsSnapshotEvents(result.path("events")))
+            throw new IllegalStateException("GitHub did not confirm the active push and pull request webhook");
         return new Hook("REPOSITORY",id,callback,providerRepository,null,clone.getHost().toLowerCase(java.util.Locale.ROOT));
     }
     private static void requireProviderId(Long expected,long actual) {
@@ -133,7 +133,11 @@ public final class GitHubWebhookClient {
             throw new IllegalStateException("refusing to delete a webhook with different ownership or callback");
         exchange.send("DELETE",approved(base+"/hooks/"+hookId),null);return Retirement.DELETED;
     }
-    private static boolean hasPush(JsonNode events) {for(JsonNode event:events)if("push".equals(event.asText()))return true;return false;}
+    private static boolean supportsSnapshotEvents(JsonNode events) {
+        var configured=new java.util.HashSet<String>();
+        events.forEach(event->configured.add(event.asText()));
+        return configured.containsAll(List.of("push","pull_request"));
+    }
     private String callback(RepositoryRecord repository) {
         URI base=URI.create(settings.callbackBase());
         if(!"https".equals(base.getScheme())||base.getHost()==null||base.getUserInfo()!=null||base.getQuery()!=null||base.getFragment()!=null)

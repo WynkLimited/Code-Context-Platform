@@ -12,8 +12,8 @@ public final class PublishedCallerChainResolver {
         this((team,root,generation,target,limit)->jdbc.query("""
             SELECT g.id,caller.symbol_key,site.file_path,site.start_line,site.end_line,edge.evidence,edge.confidence
             FROM semantic_call_edges edge
-            JOIN index_generations g ON g.id=edge.generation_id AND g.repository_id=edge.repository_id AND g.published
-            JOIN repositories r ON r.id=g.repository_id AND r.enabled
+            JOIN index_generations g ON g.id=edge.generation_id AND g.repository_id=edge.repository_id AND (g.published OR g.snapshot_ready)
+            JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
             JOIN team_repository_access access ON access.repository_id=r.id AND access.team=?
             JOIN semantic_call_sites site ON site.id=edge.call_site_id AND site.repository_id=r.id
               AND site.generation_id=g.id AND site.commit_sha=g.commit_sha AND site.resolution_status='RESOLVED'
@@ -39,6 +39,14 @@ public final class PublishedCallerChainResolver {
     private record Pending(SemanticMethodImpact root,UUID generation,List<String> symbols,List<Edge> edges) {}
 
     public Result resolve(String team,List<SemanticMethodImpact> impacts,Map<String,UUID> generations) {
+        return resolve(team,impacts,generations,"INTRA_REPOSITORY_PUBLISHED_RESOLVED_CALL_GRAPH");
+    }
+
+    public Result resolveAtRevisions(String team,List<SemanticMethodImpact> impacts,Map<String,UUID> generations) {
+        return resolve(team,impacts,generations,"INTRA_REPOSITORY_SELECTED_REVISION_RESOLVED_CALL_GRAPH");
+    }
+
+    private Result resolve(String team,List<SemanticMethodImpact> impacts,Map<String,UUID> generations,String scope) {
         if(team==null||team.isBlank())throw new SecurityException("authenticated team is required");
         var queue=new ArrayDeque<Pending>();var seenRoots=new HashSet<String>();
         boolean truncated=false,depthBound=false;
@@ -76,6 +84,6 @@ public final class PublishedCallerChainResolver {
             }
         }
         return new Result(List.copyOf(result),MAX_DEPTH,MAX_RESULTS,truncated,depthBound,
-                "INTRA_REPOSITORY_PUBLISHED_RESOLVED_CALL_GRAPH",false);
+                scope,false);
     }
 }

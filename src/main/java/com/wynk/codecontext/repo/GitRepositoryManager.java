@@ -83,6 +83,27 @@ public class GitRepositoryManager {
     }
 
     public Path sync(RepositoryRecord repo) throws Exception {
+        return synchronize(repo,null,null).root();
+    }
+
+    public record RefSync(Path root, String commit) {}
+
+    public static boolean isSnapshotRef(String ref) {
+        return ref!=null && ref.length()<=255 && (ref.startsWith("refs/heads/")||ref.startsWith("refs/tags/"))
+                && org.eclipse.jgit.lib.Repository.isValidRefName(ref);
+    }
+
+    public RefSync syncRef(RepositoryRecord repo,String ref) throws Exception {
+        if(!isSnapshotRef(ref))throw new IllegalArgumentException("full branch or tag ref required");
+        return synchronize(repo,ref,null);
+    }
+
+    public Path syncPullRequest(RepositoryRecord repo,long number) throws Exception {
+        if(number<1)throw new IllegalArgumentException("invalid pull request number");
+        return synchronize(repo,null,"refs/pull/"+number+"/head").root();
+    }
+
+    private RefSync synchronize(RepositoryRecord repo,String requestedRef,String pullRef) throws Exception {
         Path root = safeRoot().resolve(safeComponent(repo.owner())).resolve(safeComponent(repo.name())).normalize();
         if (!root.startsWith(safeRoot())) throw new IOException("repository path escaped configured root");
         PathContainment.rejectSymlinkAncestors(safeRoot(), root);
@@ -120,14 +141,33 @@ public class GitRepositoryManager {
                     throw new IOException("mirror origin does not match registered repository");
                 validateUrl(origins[0]);
                 String credential=credential(repo.cloneUrl());
-                var fetch=git.fetch().setRemote("origin").setRemoveDeletedRefs(true).setTimeout(properties.gitTimeoutSeconds());if(!credential.isBlank())fetch.setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token",credential));fetch.call();
+                var fetch=git.fetch().setRemote("origin").setRemoveDeletedRefs(true).setTimeout(properties.gitTimeoutSeconds());
+                if(requestedRef!=null&&requestedRef.startsWith("refs/tags/")) {
+                    fetch.setRefSpecs(new org.eclipse.jgit.transport.RefSpec("+refs/heads/*:refs/remotes/origin/*"),
+                            new org.eclipse.jgit.transport.RefSpec("+refs/tags/*:refs/code-context/tags/*"));
+                }
+                if(pullRef!=null) {
+                    // Fetch advertised PR heads from the registered origin. A wildcard also supports
+                    // providers that stop advertising a head after a close.
+                    fetch.setRefSpecs(new org.eclipse.jgit.transport.RefSpec("+refs/heads/*:refs/remotes/origin/*"),
+                            new org.eclipse.jgit.transport.RefSpec("+"+pullRef+":refs/code-context/"+pullRef));
+                }
+                if(!credential.isBlank())fetch.setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token",credential));
+                var fetched=fetch.call();
+                if(requestedRef!=null) {
+                    var advertised=fetched.getAdvertisedRef(requestedRef);
+                    if(advertised==null)return new RefSync(root,null);
+                    try(var walk=new RevWalk(git.getRepository())) {
+                        return new RefSync(root,walk.parseCommit(advertised.getObjectId()).name());
+                    }
+                }
                 var upstream = git.getRepository().exactRef("refs/remotes/origin/" + repo.defaultBranch());
                 if (upstream == null) throw new IOException("remote default branch is unavailable");
                 git.checkout().setName(repo.defaultBranch()).call();
                 git.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef(upstream.getObjectId().name()).call();
             }
         }
-        return root;
+        return new RefSync(root,null);
     }
 
     public String head(Path root) throws IOException {
@@ -175,6 +215,77 @@ public class GitRepositoryManager {
             }
         }
     }
+
+    public List<BlameEntry> blame(Path root,String commit,String path,int start,int end) throws Exception {
+        if(!ObjectId.isId(commit)||start<1||end<start||end-start>=100||path.indexOf('\n')>=0||path.indexOf('\r')>=0)
+            throw new IllegalArgumentException("invalid blame range or path");
+        readFileAtRevision(root,commit,path,1_048_576);
+        String output=com.wynk.codecontext.port.git.ProcessRunner.run(
+                List.of("git","blame","--no-textconv","--line-porcelain","-L",start+","+end,commit,"--",path),
+                root,3,java.util.Map.of("GIT_CONFIG_NOSYSTEM","1","GIT_CONFIG_GLOBAL","/dev/null","GIT_NO_REPLACE_OBJECTS","1"));
+        var header=java.util.regex.Pattern.compile("^([a-f0-9]{40}) ([0-9]+) ([0-9]+)(?: [0-9]+)?$");
+        var entries=new ArrayList<BlameEntry>();
+        String sha=null,author="",subject="";
+        int original=0,line=0;
+        for(var field:output.lines().toList()) {
+            var match=header.matcher(field);
+            if(match.matches()) {
+                sha=match.group(1);original=Integer.parseInt(match.group(2));line=Integer.parseInt(match.group(3));
+                author="";subject="";
+            } else if(field.startsWith("author "))author=bounded(field.substring(7),256);
+            else if(field.startsWith("summary "))subject=bounded(field.substring(8),512);
+            else if(field.startsWith("filename ")&&sha!=null)entries.add(new BlameEntry(line,original,sha,author,subject));
+        }
+        return List.copyOf(entries);
+    }
+
+    public CodeOwnersEvidence codeOwners(Path root,String commit,String path) throws IOException {
+        try(Git git=Git.open(root.toFile());var walk=new RevWalk(git.getRepository())) {
+            var tree=walk.parseCommit(ObjectId.fromString(commit)).getTree();
+            for(String candidate:List.of(".github/CODEOWNERS","CODEOWNERS","docs/CODEOWNERS")) {
+                try(var match=TreeWalk.forPath(git.getRepository(),candidate,tree)) {
+                    if(match==null)continue;
+                    if(match.getFileMode(0)!=org.eclipse.jgit.lib.FileMode.REGULAR_FILE
+                            &&match.getFileMode(0)!=org.eclipse.jgit.lib.FileMode.EXECUTABLE_FILE)
+                        return new CodeOwnersEvidence("UNSUPPORTED_CODEOWNERS_FILE",candidate,null,null,List.of(),0);
+                    var loader=git.getRepository().open(match.getObjectId(0));
+                    if(loader.getSize()>1_048_576)
+                        return new CodeOwnersEvidence("CODEOWNERS_FILE_TOO_LARGE",candidate,null,null,List.of(),0);
+                    String rules=new String(loader.getBytes(1_048_576),java.nio.charset.StandardCharsets.UTF_8);
+                    return applyOwnershipRules(candidate,path,rules);
+                }
+            }
+        }
+        return new CodeOwnersEvidence("CODEOWNERS_NOT_PRESENT",null,null,null,List.of(),0);
+    }
+
+    private static CodeOwnersEvidence applyOwnershipRules(String source,String path,String rules) {
+        String pattern=null;
+        Integer line=null;
+        List<String> owners=List.of();
+        int unsupported=0;
+        var entries=rules.lines().toList();
+        for(int i=0;i<entries.size();i++) {
+            var rule=entries.get(i).strip();
+            if(rule.isBlank()||rule.startsWith("#"))continue;
+            String[] tokens=rule.split("\\s+");
+            String candidate=tokens[0];
+            if(candidate.startsWith("!")||candidate.contains("[")||candidate.contains("]")||candidate.contains("\\")) {
+                unsupported++;
+                continue;
+            }
+            var parsed=new org.eclipse.jgit.ignore.FastIgnoreRule(candidate);
+            if(parsed.isEmpty()||!parsed.isMatch(path,false))continue;
+            pattern=candidate;
+            line=i+1;
+            owners=Arrays.stream(tokens).skip(1).takeWhile(value->!value.startsWith("#")).toList();
+        }
+        return new CodeOwnersEvidence(line==null?"NO_MATCHING_RULE":"DECLARED_CODE_OWNERS",source,line,pattern,owners,unsupported);
+    }
+
+    public record CodeOwnersEvidence(String status,String source,Integer line,String pattern,List<String> owners,int unsupportedRules) {}
+
+    public record BlameEntry(int line,int originalLine,String commit,String author,String subject) {}
 
     private static String bounded(String value, int maximum) {
         return value.length() <= maximum ? value : value.substring(0, value.offsetByCodePoints(0,

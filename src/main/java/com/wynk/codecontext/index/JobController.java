@@ -9,7 +9,24 @@ public class JobController {
     private final JdbcTemplate jdbc; public JobController(JdbcTemplate j){jdbc=j;}
     @GetMapping("/{id}") public Object get(@PathVariable String id,Authentication auth){
         return jdbc.queryForList("""
-SELECT j.id,j.commit_sha,j.requested_commit_sha,j.generation_id,j.generation_provenance_unverified,j.state,j.attempt,j.error,j.created_at,j.updated_at FROM index_jobs j
-        JOIN repositories r ON r.id=j.repository_id JOIN team_repository_access a ON a.repository_id=r.id AND a.team=? WHERE j.id=?""",auth.getPrincipal(),java.util.UUID.fromString(id)).stream().findFirst().orElseThrow();
+SELECT j.id,j.commit_sha,j.requested_commit_sha,j.requested_ref,j.generation_id,j.generation_provenance_unverified,j.state,j.attempt,j.error,j.created_at,j.updated_at FROM index_jobs j
+        JOIN repositories r ON r.id=j.repository_id JOIN team_repository_access a ON a.repository_id=r.id AND a.team=? WHERE r.enabled AND j.id=?""",auth.getPrincipal(),java.util.UUID.fromString(id)).stream().findFirst().orElseThrow();
     }
+    @GetMapping("/readiness/{owner}/{name}")
+    public Object readiness(@PathVariable String owner,@PathVariable String name,
+            @RequestParam(defaultValue="0") long after,Authentication auth) {
+        if(after<0)throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST,"readiness cursor must be nonnegative");
+        var rows=jdbc.queryForList("""
+            SELECT e.id,e.generation_id,g.commit_sha AS commit,e.capability,e.ready_at
+            FROM generation_readiness_events e JOIN index_generations g ON g.id=e.generation_id
+            JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
+            JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+            WHERE r.owner=? AND r.name=? AND e.id>? ORDER BY e.id LIMIT 101
+            """,auth.getPrincipal(),owner,name,after);
+        var results=rows.subList(0,Math.min(100,rows.size()));
+        return java.util.Map.of("results",results,"hasMore",rows.size()>100,
+                "next",results.isEmpty()?after:results.getLast().get("id"));
+    }
+
 }

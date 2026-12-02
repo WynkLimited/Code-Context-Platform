@@ -25,6 +25,22 @@ public class GenerationRetentionService {
                         SELECT h.id FROM index_generations h WHERE h.repository_id=g.repository_id AND NOT h.isolated_snapshot
                         AND EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=h.repository_id AND j.generation_id=h.id AND j.commit_sha=h.commit_sha AND j.state='SUCCEEDED')
                         ORDER BY h.generation DESC LIMIT 2)
+                      AND NOT EXISTS(SELECT 1 FROM snapshot_git_references ref JOIN repositories r ON r.id=ref.repository_id
+                        AND r.enabled AND r.configuration_revision=ref.repository_revision
+                        WHERE ref.repository_id=g.repository_id AND ref.repository_revision=g.repository_revision AND ref.commit_sha=g.commit_sha
+                          AND NOT EXISTS(SELECT 1 FROM index_generations newer WHERE newer.repository_id=g.repository_id
+                            AND newer.repository_revision=g.repository_revision AND newer.commit_sha=g.commit_sha
+                            AND newer.generation>g.generation AND newer.snapshot_ready))
+                      AND NOT EXISTS(SELECT 1 FROM snapshot_pull_requests pr JOIN repositories r ON r.id=pr.repository_id
+                          AND r.enabled AND r.configuration_revision=pr.repository_revision
+                        WHERE pr.repository_id=g.repository_id AND pr.repository_revision=g.repository_revision
+                          AND pr.state IN ('OPEN','AMBIGUOUS') AND g.commit_sha IN (pr.base_commit,pr.head_commit,pr.merge_base))
+                      AND NOT EXISTS(SELECT 1 FROM deployments d JOIN repositories r ON r.id=d.repository_id
+                        AND r.enabled AND r.configuration_revision=d.repository_revision
+                        WHERE d.repository_id=g.repository_id AND d.repository_revision=g.repository_revision
+                          AND d.commit_sha=g.commit_sha
+                          AND (d.ended_at IS NULL OR EXISTS(SELECT 1 FROM runtime_observations o
+                            WHERE o.source_deployment=d.id OR o.destination_deployment=d.id)))
                       AND NOT EXISTS(SELECT 1 FROM cross_repo_impact_analyses a WHERE a.before_generation_id=g.id OR a.after_generation_id=g.id)
                       AND NOT EXISTS(SELECT 1 FROM contract_refresh_jobs f WHERE f.origin_generation_id=g.id)
                       AND NOT EXISTS(SELECT 1 FROM contracts c JOIN contract_links l ON l.provider_contract=c.id OR l.consumer_contract=c.id WHERE c.generation_id=g.id)
@@ -52,6 +68,12 @@ public class GenerationRetentionService {
         var candidates=jdbc.query("SELECT g.id,g.repository_id FROM index_generations g WHERE NOT g.published AND g.created_at<now()-(? * interval '1 day') " + PROTECTED + " ORDER BY g.created_at LIMIT ?",
                 (rs,n)->new Candidate(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class)),days,batch);
         for(var candidate:candidates) collect(candidate.generation,candidate.repository);
+        jdbc.update("""
+            DELETE FROM runtime_observations WHERE id IN (
+                SELECT id FROM runtime_observations WHERE window_end<now()-(? * interval '1 day')
+                ORDER BY window_end,id LIMIT ?
+            )
+            """,days,batch*10);
         reconcileOrphanedShards();
         for(int i=0;i<batch;i++) if(!cleanOne()) break;
     }

@@ -20,7 +20,12 @@ public class ApiKeyFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(ApiKeyFilter.class);
     private final Map<String, String> teamKeys;
     private final Map<String,String> adminKeys;
+    private final McpAudience mcpAudience;
     public ApiKeyFilter(CodeContextProperties properties) {
+        this(properties,null);
+    }
+    ApiKeyFilter(CodeContextProperties properties,McpAudience mcpAudience) {
+        this.mcpAudience=mcpAudience;
         // Dual-key rotation: team=current|previous accepts either key during the overlap window.
         this.teamKeys = ApiKeyRoster.parse(properties.apiKeys()).keyToTeam();
         this.adminKeys = ApiKeyRoster.parse(properties.adminApiKeys()).keyToTeam();
@@ -29,8 +34,11 @@ public class ApiKeyFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         SecurityContextHolder.clearContext();
         String key = req.getHeader("X-API-Key");String team=null;
-        String adminTeam=constantLookup(key,adminKeys);
-        if(adminTeam!=null)team=adminTeam;
+        boolean audienceRequired=mcpAudience!=null&&mcpAudience.matches(
+                org.springframework.web.util.UrlPathHelper.defaultInstance.getPathWithinApplication(req),"");
+        String adminTeam=audienceRequired?null:constantLookup(key,adminKeys);
+        if(audienceRequired)team=mcpAudience.team(req.getHeader("Authorization"));
+        else if(adminTeam!=null)team=adminTeam;
         else team=constantLookup(key,teamKeys);
         if (team != null) {var roles=new java.util.ArrayList<SimpleGrantedAuthority>();roles.add(new SimpleGrantedAuthority("ROLE_TEAM"));if(adminTeam!=null)roles.add(new SimpleGrantedAuthority("ROLE_ADMIN"));
             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(team, "", roles));}

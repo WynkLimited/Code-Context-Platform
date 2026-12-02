@@ -27,6 +27,7 @@ import com.wynk.codecontext.search.ZoektIndexer;
 
 import javax.tools.ToolProvider;
 import java.net.URI;
+import java.time.Instant;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -86,6 +87,15 @@ class SharedLibraryImpactPostgresIT {
         registry.add("spring.datasource.password", () -> System.getenv().getOrDefault("DATABASE_PASSWORD", "integration_test_password"));
         registry.add("code-context.repository-root", () -> ROOT.resolve("mirrors").toString());
         registry.add("code-context.local-git-root", () -> ROOT.resolve("git-sources").toString());
+        registry.add("code-context.oasdiff-executable", () -> System.getenv().getOrDefault("OASDIFF_FIXTURE_EXECUTABLE",""));
+        registry.add("code-context.oasdiff-sha256", () -> {
+            String configured=System.getenv("OASDIFF_FIXTURE_EXECUTABLE");
+            if(configured==null)return "";
+            try {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(Files.readAllBytes(Path.of(configured))));}
+            catch(Exception failure){throw new IllegalStateException("could not read pinned oasdiff fixture",failure);}
+        });
+        registry.add("code-context.scip-inbox", () -> ROOT.resolve("trusted-scip").toString());
         registry.add("code-context.zoekt-index-root", () -> System.getenv().getOrDefault("ZOEKT_INDEX_ROOT", ROOT.resolve("zoekt").toString()));
         registry.add("code-context.zoekt.indexer", () -> System.getenv().getOrDefault("ZOEKT_INDEXER", "zoekt-git-index"));
         registry.add("code-context.zoekt.webserver", () -> System.getenv().getOrDefault("ZOEKT_WEB_SERVER", "http://localhost:6070"));
@@ -151,7 +161,7 @@ class SharedLibraryImpactPostgresIT {
     @Test
     void indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp() throws Exception {
         assertEquals(0, flyway.migrate().migrationsExecuted, "restarting against an existing migrated database must be a no-op");
-        assertEquals("22", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
+        assertEquals("25", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')", Boolean.class)));
 
         Path artifactRepository = ROOT.resolve("maven-repository");
@@ -941,6 +951,16 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         JsonNode impacts = payload.path("semanticMethodImpacts");
         // convert(String) removal hits Kotlin+Java pinned callers; entryPoint() removal hits the Java caller.
         assertEquals(3, impacts.size(), impacts.toString());
+        String beforeSha=jdbc.queryForObject("SELECT commit_sha FROM index_generations WHERE id=?",String.class,providerV1Generation);
+        awaitSucceeded(indexing.enqueueSnapshot(provider,beforeSha),"historical Kotlin provider");
+        var exactImpact=structuredToolPayload(new LifecycleMcp(API_KEY).tool("impact",Map.of(
+                "repository","Fixture/kotlin-common-library","baseCommit",beforeSha,
+                "headCommit",repositories.currentCommit(provider).orElseThrow(),
+                "consumerCommits",Map.of("Fixture/kotlin-consumer-k",kotlinPinnedCommit,
+                        "Fixture/kotlin-consumer-j",javaPinnedCommit,"Fixture/kotlin-consumer-ok",kotlinUpgradedCommit))));
+        assertEquals(beforeSha,exactImpact.path("beforeCommit").asText());
+        assertEquals(3,exactImpact.path("semanticMethodImpacts").size(),exactImpact.toString());
+
         JsonNode kotlinConvertImpact = null, javaConvertImpact = null, javaEntryImpact = null;
         for (JsonNode impact : impacts) {
             String file = impact.path("filePath").asText();
@@ -1004,11 +1024,20 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
     void servesAnIsolatedCommitThroughAuthenticatedMcpWithoutChangingDefaultPublication() throws Exception {
         String name="snapshot-fixture", key="Fixture/"+name, path="src/main/java/RevisionMarker.java";
         Path source=ROOT.resolve("git-sources").resolve(name);
-        createGitRepository(source,Map.of(path,"class RevisionMarker { String version() { return \"historicalBeacon\"; } }"));
+        String specPath="api/openapi.json";
+        String spec="""
+            {"openapi":"3.0.3","info":{"title":"Revision","version":"1.0.0"},
+             "paths":{"/marker":{"get":{"responses":{"200":{"description":"marker"}}}}}}
+            """;
+        createGitRepository(source,Map.of(path,"class RevisionMarker { String version() { return \"historicalBeacon\"; } }",specPath,spec,
+                ".github/CODEOWNERS","* @fixture/global\n/src/main/java/ @fixture/runtime\n"));
         String historical;
         try (Git git=Git.open(source.toFile())) {
             historical=git.getRepository().resolve("HEAD").name();
             write(source,path,"class RevisionMarker { String version() { return \"publishedBeacon\"; } }");
+            write(source,specPath,"""
+                {"openapi":"3.0.3","info":{"title":"Revision","version":"1.0.0"},"paths":{}}
+                """);
             commit(git,"publish replacement");
         }
         automaticallyOnboardAndAwait(name,source);
@@ -1017,6 +1046,20 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         String currentCommit=repositories.currentCommit(repository).orElseThrow();
         assertNotEquals(currentCommit,historical);
 
+        var inbox=Files.createDirectories(ROOT.resolve("trusted-scip").resolve(repository.toString()));
+        byte[] artifact;
+        try(var fixture=getClass().getResourceAsStream("/scip/revision-marker.scip")) {
+            assertNotNull(fixture);
+            artifact=fixture.readAllBytes();
+        }
+        String digest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(artifact));
+        String blob;
+        try(Git git=Git.open(source.toFile())) {
+            blob=git.getRepository().resolve(historical+":"+path).name();
+        }
+        Files.write(inbox.resolve(historical+".scip"),artifact);
+        Files.writeString(inbox.resolve(historical+".json"),json.writeValueAsString(Map.of(
+                "commit",historical,"scipJavaVersion","0.14.2","sha256",digest,"blobs",Map.of(path,blob))));
         var endpoint=URI.create("http://localhost:"+port+"/api/repositories/"+key+"/snapshots/"+historical);
         var client=HttpClient.newHttpClient();
         var forbidden=client.send(HttpRequest.newBuilder(endpoint).header("X-API-Key","isolated-integration-token")
@@ -1039,6 +1082,11 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         var symbols=structuredToolPayload(mcp.tool("symbol",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
         assertEquals(historical,symbols.path("commit").asText());
         assertFalse(symbols.path("results").isEmpty());
+        assertEquals(digest,symbols.path("precise").path("artifactSha256").asText());
+        var definition=symbols.path("precise").path("occurrences").path(0);
+        assertEquals(path,definition.path("file_path").asText());
+        assertEquals(0,definition.path("start_line").asInt(-1));
+        assertEquals(6,definition.path("start_column").asInt(-1));
         var neighbors=structuredToolPayload(mcp.tool("neighbors",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
         assertEquals(historical,neighbors.path("commit").asText());
         var history=structuredToolPayload(mcp.tool("history",Map.of("repository",key,"commit",historical,"limit",1)));
@@ -1047,10 +1095,22 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         var diff=structuredToolPayload(mcp.tool("contract_diff",Map.of("repository",key,"beforeCommit",historical,"afterCommit",currentCommit)));
         assertEquals(historical,diff.path("beforeCommit").asText());
         assertEquals(currentCommit,diff.path("afterCommit").asText());
+        var openApi=structuredToolPayload(mcp.tool("contract_diff",Map.of("repository",key,"beforeCommit",historical,
+                "afterCommit",currentCommit,"openApiPath",specPath)));
+        assertEquals("BREAKING_CHANGES_REPORTED",openApi.path("status").asText(),openApi.toString());
+        assertTrue(openApi.path("changes").toString().contains("/marker"),openApi.toString());
+        var compatible=structuredToolPayload(mcp.tool("contract_diff",Map.of("repository",key,"beforeCommit",historical,
+                "afterCommit",historical,"openApiPath",specPath)));
+        assertEquals("COMPARISON_COMPLETE",compatible.path("status").asText(),compatible.toString());
+        assertTrue(compatible.path("changes").isEmpty());
+        var blame=structuredToolPayload(mcp.tool("history",Map.of("repository",key,"commit",historical,"path",path)));
+        assertEquals(historical,blame.path("results").path(0).path("commit").asText(),blame.toString());
+        assertEquals("@fixture/runtime",blame.path("ownership").path("owners").path(0).asText(),blame.toString());
+
         var pr=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"baseCommit",historical,"headCommit",currentCommit)));
         assertEquals(historical,pr.path("mergeBases").path(0).asText());
-        assertEquals(path,pr.path("files").path(0).path("path").asText());
-        assertEquals("MODIFIED",pr.path("files").path(0).path("change").asText());
+        assertEquals(List.of(specPath,path),pr.path("files").valueStream().map(file->file.path("path").asText()).toList());
+        pr.path("files").forEach(file->assertEquals("MODIFIED",file.path("change").asText()));
         var vector=structuredToolPayload(mcp.tool("semantic_search",Map.of("repository",key,"query","method returning a marker","limit",5,"commit",historical)));
         assertFalse(vector.isEmpty());
         for(var match:vector)assertEquals(historical,match.path("commit").asText());
@@ -1070,6 +1130,109 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         var rejected=other.tool("read",Map.of("repository",key,"path",path,"commit",historical));
         assertTrue(rejected.path("result").path("isError").asBoolean()||rejected.path("error").isObject());
         assertFalse(rejected.toString().contains("historicalBeacon"));
+
+        try(Git upstream=Git.open(source.toFile())) {
+            upstream.branchCreate().setName("review/topic").setStartPoint(historical).call();
+            upstream.tag().setName("fixture-tag").setObjectId(upstream.getRepository().parseCommit(org.eclipse.jgit.lib.ObjectId.fromString(historical))).call();
+        }
+        expectReferenceJob(key,"refs/heads/review/topic",currentCommit,name);
+        expectReferenceJob(key,"refs/tags/fixture-tag",currentCommit,name);
+        for(String ref:List.of("refs/heads/review/topic","refs/tags/fixture-tag")) {
+            var fromRef=structuredToolPayload(mcp.tool("read",Map.of("repository",key,"path",path,"commit",ref)));
+            assertEquals(historical,fromRef.path("commit").asText());
+        }
+        try(Git upstream=Git.open(source.toFile())) {
+            upstream.branchDelete().setForce(true).setBranchNames("review/topic").call();
+        }
+        expectReferenceJob(key,"refs/heads/review/topic","0".repeat(40),name);
+        assertTrue(repositories.resolveGeneration("integration",repository,"refs/heads/review/topic").isEmpty());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM snapshot_git_references WHERE repository_id=? AND git_ref='refs/heads/review/topic'",Integer.class,repository));
+
+        Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var first=pullEvent(key,10,historical,currentCommit,"opened",now);
+        var second=pullEvent(key,11,currentCommit,historical,"opened",now);
+        for(var event:List.of(first,second))for(String field:List.of("baseJobId","headJobId")) {
+            awaitSucceeded(UUID.fromString(event.path(field).asText()),name);
+        }
+        assertEquals(2,jdbc.queryForObject("""
+            SELECT count(*) FROM snapshot_pull_requests WHERE repository_id=? AND state='OPEN' AND merge_base=?
+            """,Integer.class,repository,historical));
+        assertEquals("CLOSED",pullEvent(key,10,historical,currentCommit,"closed",now.plusSeconds(1)).path("state").asText());
+        assertFalse(pullEvent(key,10,historical,currentCommit,"opened",now).path("accepted").asBoolean());
+        assertEquals(current,repositories.currentGeneration(repository).orElseThrow());
+
+        var notifications=client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/index-jobs/readiness/"+key))
+                .header("X-API-Key",API_KEY).GET().build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(200,notifications.statusCode(),notifications.body());
+        var stages=new java.util.ArrayList<String>();
+        json.readTree(notifications.body()).path("results").forEach(event -> {
+            if(historical.equals(event.path("commit").asText()))stages.add(event.path("capability").asText());
+        });
+        assertEquals(List.of("TEXT","EMBEDDINGS","SYMBOLS","CONTRACTS"),stages);
+        var tracked=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"pullNumber",11)));
+        assertEquals("SIGNED_PROVIDER_EVENT",tracked.path("revisionOrigin").asText());
+        assertEquals(historical,tracked.path("headCommit").asText());
+        assertEquals("CONSUMER_REVISIONS_UNRESOLVED",tracked.path("impact").path("status").asText());
+
+        UUID trafficSource=UUID.randomUUID(),trafficDestination=UUID.randomUUID();
+        var deployment=Map.of("service","revision-service","environment","production","commit",historical,
+                "artifactDigest","sha256:"+"a".repeat(64),"startedAt",now.minusSeconds(120).toString());
+        var denied=evidenceRequest(key+"/deployments/"+trafficSource,deployment,API_KEY);
+        assertEquals(403,denied.statusCode());
+        assertEquals(200,evidenceRequest(key+"/deployments/"+trafficSource,deployment,"integration-admin-token").statusCode());
+        var rollout=new java.util.HashMap<String,Object>(deployment);
+        rollout.put("startedAt",now.minusSeconds(60).toString());
+        rollout.put("artifactDigest","sha256:"+"b".repeat(64));
+        assertEquals(200,evidenceRequest(key+"/deployments/"+trafficDestination,rollout,"integration-admin-token").statusCode());
+        UUID observation=UUID.randomUUID();
+        var evidence=Map.of("sourceDeployment",trafficSource,"destinationDeployment",trafficDestination,"kind","HTTP_ROUTE",
+                "destination","/marker","windowStart",now.minusSeconds(50).toString(),"windowEnd",now.minusSeconds(10).toString(),
+                "eventCount",17,"evidenceKey","otel-fixture");
+        for(int i=0;i<2;i++) {
+            assertEquals(200,evidenceRequest(key+"/runtime-observations/"+observation,evidence,"integration-admin-token").statusCode());
+        }
+        var incidentArgs=Map.<String,Object>of("repository",key,"service","revision-service","environment","production",
+                "asOf",Instant.now().toString(),"lookbackHours",1);
+        var incident=structuredToolPayload(mcp.tool("incident_context",incidentArgs));
+        assertEquals(2,incident.path("deployments").size());
+        assertEquals(historical,incident.path("deployments").path(0).path("commit").asText());
+        assertNotEquals(currentCommit,incident.path("deployments").path(0).path("commit").asText());
+        assertEquals(1,incident.path("runtimeObservations").size());
+        var observationEvidence=incident.path("runtimeObservations").path(0);
+        assertEquals("RUNTIME_OBSERVED_SERVICE_COMMUNICATION",observationEvidence.path("evidence_type").asText());
+        assertEquals(17,observationEvidence.path("event_count").asInt());
+        assertFalse(observationEvidence.has("method"));
+        assertEquals("rest:GET:/marker",observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText());
+        assertTrue(observationEvidence.path("events_per_second").asDouble()>0);
+        var deniedIncident=other.tool("incident_context",incidentArgs);
+        assertTrue(deniedIncident.path("result").path("isError").asBoolean()||deniedIncident.path("error").isObject());
+    }
+
+    private HttpResponse<String> evidenceRequest(String route,Map<String,?> evidence,String token) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/repositories/"+route))
+                .header("X-API-Key",token).header("Content-Type","application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(evidence))).build(),HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void expectReferenceJob(String key,String ref,String reportedSha,String name)throws Exception {
+        var push=githubSnapshotEvent("push",Map.of("ref",ref,"after",reportedSha,"repository",Map.of("full_name",key)));
+        awaitSucceeded(UUID.fromString(push.path("jobId").asText()),name);
+    }
+
+    private JsonNode pullEvent(String key,int number,String base,String head,String action,Instant updated)throws Exception {
+        return githubSnapshotEvent("pull_request",Map.of("repository",Map.of("full_name",key),"action",action,"number",number,
+                "pull_request",Map.of("base",Map.of("sha",base,"repo",Map.of("full_name",key)),"head",Map.of("sha",head),
+                        "updated_at",updated.toString())));
+    }
+
+    private JsonNode githubSnapshotEvent(String event,Map<String,Object> payload)throws Exception {
+        byte[] body=json.writeValueAsBytes(payload);
+        var response=HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/webhooks/github"))
+                .header("Content-Type","application/json").header("X-GitHub-Event",event)
+                .header("X-GitHub-Delivery",UUID.randomUUID().toString()).header("X-Hub-Signature-256",webhookSignature(body))
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(202,response.statusCode(),response.body());
+        return json.readTree(response.body());
     }
 
     private void assertCallPersisted(UUID repository, UUID generation, String commit, String targetKey, String path) {

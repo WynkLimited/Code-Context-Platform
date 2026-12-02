@@ -230,7 +230,7 @@ class ApplicationReplicaConsistencyPostgresIT {
             var names=new HashSet<String>();
             registered.forEach(tool -> names.add(tool.path("name").asText()));
             var expected=Set.of("search","read","symbol","neighbors","semantic_search","impact",
-                    "history","contract_diff","pr_context","search_code","read_file","find_symbol","get_neighbors","impact_analysis");
+                    "history","contract_diff","pr_context","incident_context","search_code","read_file","find_symbol","get_neighbors","impact_analysis");
             assertEquals(expected.size(),registered.size(),listed.toString());
             assertEquals(expected,names,listed.toString());
             return connection;

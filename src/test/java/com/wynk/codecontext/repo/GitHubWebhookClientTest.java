@@ -28,8 +28,8 @@ class GitHubWebhookClientTest {
             var config=json.readTree(body);
             assertEquals("webhook-secret",config.path("config").path("secret").asText());
             assertEquals("0",config.path("config").path("insecure_ssl").asText());
-            assertEquals(List.of("push"),json.convertValue(config.path("events"),List.class));
-            return json.readTree("{\"id\":7,\"active\":true,\"events\":[\"push\"],\"config\":{\"url\":\""+callback+"\"}}");
+            assertEquals(List.of("push","pull_request"),json.convertValue(config.path("events"),List.class));
+            return json.readTree("{\"id\":7,\"active\":true,\"events\":[\"push\",\"pull_request\"],\"config\":{\"url\":\""+callback+"\"}}");
         });
         assertEquals(7,client.reconcile(repository).repositoryHookId());assertEquals(List.of("GET","GET","PATCH"),methods);
     }
@@ -38,7 +38,7 @@ class GitHubWebhookClientTest {
         var fresh=client((method,uri,body)->{
             methods.add(method);
             if(uri.getPath().equals("/repos/acme/library"))return json.readTree("{\"id\":81,\"full_name\":\"acme/library\"}");
-            return json.readTree(method.equals("GET")?"[]":"{\"id\":8,\"active\":true,\"events\":[\"push\"],\"config\":{\"url\":\""+callback+"\"}}");
+            return json.readTree(method.equals("GET")?"[]":"{\"id\":8,\"active\":true,\"events\":[\"push\",\"pull_request\"],\"config\":{\"url\":\""+callback+"\"}}");
         });
         assertEquals(8,fresh.reconcile(repository).repositoryHookId());assertEquals(List.of("GET","GET","POST"),methods);
         var unconfirmed=client((method,uri,body)->json.readTree(uri.getPath().equals("/repos/acme/library")?"{\"id\":81,\"full_name\":\"acme/library\"}":method.equals("GET")?"[]":"{\"id\":8,\"active\":false}"));
