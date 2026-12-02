@@ -375,13 +375,12 @@ class SharedLibraryImpactPostgresIT {
         JsonNode mcpResult = mcpImpactCall("Fixture/common-library");
         assertFalse(mcpResult.path("isError").asBoolean(false), mcpResult.toString());
         JsonNode payload = structuredToolPayload(mcpResult);
-        assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",payload.path("consumerScope").asText(),payload.toString());
-        assertEquals("PUBLISHED_DEFAULT_BRANCH",payload.path("revisionPolicy").asText(),payload.toString());
-        assertTrue(payload.path("resolvedConsumerRevisions").isArray(),payload.toString());
-        assertFalse(payload.path("resolvedConsumerRevisions").isEmpty(),payload.toString());
         var autoImpact=structuredToolPayload(new LifecycleMcp(API_KEY).tool("impact",Map.of(
                 "repository","Fixture/common-library","baseCommit",providerV1Commit,"headCommit",providerV2Commit)));
         assertEquals("AUTHORIZED_PUBLISHED_DEFAULT",autoImpact.path("consumerScope").asText(),autoImpact.toString());
+        assertEquals("PUBLISHED_DEFAULT_BRANCH",autoImpact.path("revisionPolicy").asText(),autoImpact.toString());
+        assertTrue(autoImpact.path("resolvedConsumerRevisions").isArray(),autoImpact.toString());
+        assertFalse(autoImpact.path("resolvedConsumerRevisions").isEmpty(),autoImpact.toString());
         assertTrue(autoImpact.path("semanticMethodImpacts").size()>=2,autoImpact.toString());
         JsonNode proposed = mcpImpactCallWithProposedChange(
                 "Fixture/common-library",

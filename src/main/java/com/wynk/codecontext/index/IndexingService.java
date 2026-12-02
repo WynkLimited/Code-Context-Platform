@@ -177,10 +177,14 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if(snapshots.isEmpty()){jdbc.update("UPDATE index_jobs SET state='FAILED',error='repository disabled',updated_at=now() WHERE id=? AND state='RUNNING' AND attempt=?",jobId,job.attempt);return;}
             var repositorySnapshot=snapshots.getFirst();RepositoryRecord repo=repositorySnapshot.repository();
             if(job.pull!=null) {
+                // OPEN revisions may still move; CLOSED merge-result snapshots are fenced to the recorded merge commit.
                 var pull=jdbc.queryForList("""
                     SELECT 1 FROM snapshot_pull_requests WHERE repository_id=? AND repository_revision=? AND pull_number=?
-                      AND state='OPEN' AND ? IN (base_commit,head_commit,merge_base)
-                    """,repo.id(),repositorySnapshot.revision(),job.pull,job.sha);
+                      AND (
+                        (state='OPEN' AND ? IN (base_commit,head_commit,merge_base))
+                        OR (state='CLOSED' AND merge_result_commit=?)
+                      )
+                    """,repo.id(),repositorySnapshot.revision(),job.pull,job.sha,job.sha);
                 if(pull.isEmpty()) {
                     jdbc.update("""
                         UPDATE index_jobs SET state='FAILED',error='pull request revision superseded',updated_at=now()

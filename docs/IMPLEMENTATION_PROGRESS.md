@@ -1,22 +1,14 @@
 ## Continuation checkpoint — 2026-12-02 (Cursor verification)
 
-Local branch `codex/production-context-evolution` repairing CI after `c3c8746`. Schema V28. Unsandboxed Java 21 non-IT Surefire: **84 classes, 382 tests, 0 failures, 0 errors, 0 skipped**. Default Surefire excludes `*IT` (12 IT classes run only under `postgres-integration`).
+Local/remote `codex/production-context-evolution` at `82621c7` plus follow-up for remaining IT assertions. Schema V28. Non-IT Surefire: **84 classes, 382 passed, 0/0/0**.
 
-CI `c3c8746` https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46864737718 **failed**. Root causes fixed in working tree:
-1. Empty Maven classpaths: `string_agg` SQL NULL → `Stream.findFirst()` NPE (lifecycle/snapshot/replica/Graphify first attempt).
-2. Semantic reuse dropped declaration-only symbols → false `AmountJavaPeer#peer()` removal (Kotlin impact 4 vs 3).
-3. Auto `impact` with unpublished historical base → enqueue isolated snapshot first.
-4. Job error storage now keeps `failure.toString()` when `getMessage()` is null; indexer logs full stack traces.
+CI `82621c7` https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46869845003: units green; Graphify/replica/lifecycle/Kotlin/lease/retention green after empty-classpath NPE fix. **2 remaining SharedLibrary failures** fixed next:
+1. Auto-consumer fields asserted on legacy `impact_analysis` payload (empty) — move asserts to canonical `impact`.
+2. CLOSED PR merge-result snapshot jobs failed fence requiring `state='OPEN'` — allow CLOSED when SHA equals `merge_result_commit`.
 
-| Requirement | Current evidence and remaining coverage |
-|---|---|
-| SCIP lifecycle | Durable request→outbox→late inbox→reindex path asserted in `servesAnIsolatedCommit…`. Golden occurrence classification precision/recall 1.0. Kotlin SCIP unsupported (compiler path retained). |
-| Incremental semantics | Reuse re-asserts declarations before call-site copy; unchanged peers keep `SEMANTIC_REUSED`. |
-| PR / impact | Auto consumer discovery + merge-result; historical base via snapshot. |
-| Security | Production `kotlin-compiler-isolation=required\|docker`; incomplete when isolation unavailable. Explore gap: host `psql`/`pg_basebackup` absent; full ten-tool wrong-audience matrix still thin. |
-| Contracts / runtime / ops | Split OpenAPI stub + compatible/breaking exits; Schema Registry + runtime unit guards. Live Collector/registry and representative load remain open. PITR drill dry-run only without host WAL tools. |
+Disposable WAL archive PG started (`archive_mode=on`); full restore-to-target still completing. Explore notes on Kotlin isolation/registry unit absence are stale vs current tree.
 
-**Production decision: NO-GO** until exact-SHA hosted CI green for this repair.
+**Production decision: NO-GO** until exact-SHA CI green after merge-result fence repair.
 
 ## Continuation checkpoint — 2026-12-02
 
