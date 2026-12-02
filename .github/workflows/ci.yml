@@ -162,7 +162,7 @@ jobs:
           echo "96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7  $RUNNER_TEMP/oasdiff/archive.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/oasdiff/archive.tar.gz" -C "$RUNNER_TEMP/oasdiff" oasdiff
           echo "OASDIFF_FIXTURE_EXECUTABLE=$RUNNER_TEMP/oasdiff/oasdiff" >> "$GITHUB_ENV"
-      - name: PostgreSQL V1-V25 shared-library impact integration
+      - name: PostgreSQL V1-V27 shared-library impact integration
         run: |
           set -o pipefail
           mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify 2>&1 | tee target/postgres-integration-maven.log

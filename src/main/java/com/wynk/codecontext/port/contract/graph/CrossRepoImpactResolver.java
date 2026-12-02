@@ -32,8 +32,10 @@ public final class CrossRepoImpactResolver {
             List<ContractChange> changes, Map<UUID,UUID> consumerGenerations, int hops) {
         if(!before.repositoryId().equals(after.repositoryId())||hops<1||hops>MAX_HOPS)
             throw new IllegalArgumentException("invalid impact revisions or hop limit");
+        // null consumerGenerations => discover authorized published default-branch consumers.
+        // An empty map remains an explicit empty selection for deterministic tests.
         return resolve(team,after.repositoryId(),before.index(),after.index(),changes,before.generationId(),
-                after.generationId(),Map.copyOf(consumerGenerations),hops);
+                after.generationId(),consumerGenerations==null?null:Map.copyOf(consumerGenerations),hops);
     }
 
     private Resolution resolve(String team,UUID originRepositoryId,ContractIndex originBefore,

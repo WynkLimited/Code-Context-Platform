@@ -29,11 +29,15 @@ final class ScipArtifact {
     private final byte[] content;
     private final JsonNode blobs;
     private final String fingerprint;
+    private final String dependencyFingerprint;
+    private final String producer;
 
-    private ScipArtifact(byte[] content,JsonNode blobs,String fingerprint) {
+    private ScipArtifact(byte[] content,JsonNode blobs,String fingerprint,String dependencyFingerprint,String producer) {
         this.content=content;
         this.blobs=blobs;
         this.fingerprint=fingerprint;
+        this.dependencyFingerprint=dependencyFingerprint;
+        this.producer=producer;
     }
 
     static ScipArtifact load(String inbox,UUID repository,String commit,JsonMapper json) throws Exception {
@@ -54,10 +58,24 @@ final class ScipArtifact {
         byte[] content=read(contentPath,32*1024*1024);
         String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
         if(!digest.equals(manifest.path("sha256").asText()))throw new IOException("SCIP artifact digest mismatch");
-        return new ScipArtifact(content,manifest.path("blobs"),digest);
+        String dependencyFingerprint=textOrNull(manifest,"dependencyFingerprint");
+        String producer=textOrNull(manifest,"producer");
+        if(producer!=null&&producer.length()>128)throw new IOException("SCIP producer identity exceeds the limit");
+        if(dependencyFingerprint!=null&&dependencyFingerprint.length()>4096)
+            throw new IOException("SCIP dependency fingerprint exceeds the limit");
+        return new ScipArtifact(content,manifest.path("blobs"),digest,dependencyFingerprint,producer);
     }
 
     String fingerprint() {return fingerprint;}
+    String dependencyFingerprint() {return dependencyFingerprint;}
+    String producer() {return producer;}
+
+    private static String textOrNull(JsonNode node,String field) {
+        JsonNode value=node.get(field);
+        if(value==null||value.isNull()||!value.isValueNode())return null;
+        String text=value.asText();
+        return text==null||text.isBlank()?null:text;
+    }
 
     void persist(JdbcTemplate jdbc,UUID repository,UUID generation,String commit,List<SourceFile> sources) throws IOException {
         var sourceByPath=new HashMap<String,SourceFile>();

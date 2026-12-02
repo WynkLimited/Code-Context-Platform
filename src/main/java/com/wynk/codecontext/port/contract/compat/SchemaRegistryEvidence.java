@@ -39,9 +39,94 @@ public final class SchemaRegistryEvidence {
             policy=get(json,hosts,root+"/config",authorization);
             policyScope="GLOBAL";
         }
-        return Map.of("status","EVIDENCE_AVAILABLE","subject",subject,"before",first,"after",second,
-                "currentPolicy",policy.path("compatibilityLevel").asText("UNKNOWN"),
-                "policyScope",policyScope,"retrievedAt",Instant.now().toString());
+        var evidence=new java.util.LinkedHashMap<String,Object>();
+        evidence.put("status","EVIDENCE_AVAILABLE");
+        evidence.put("subject",subject);
+        evidence.put("before",first);
+        evidence.put("after",second);
+        evidence.put("currentPolicy",policy.path("compatibilityLevel").asText("UNKNOWN"));
+        evidence.put("policyScope",policyScope);
+        evidence.put("retrievedAt",Instant.now().toString());
+        try {
+            evidence.put("compatibility",evaluate(json,hosts,root,authorization,subject,first,second));
+        } catch(Exception failure) {
+            evidence.put("compatibility",Map.of(
+                    "status","EVALUATION_UNAVAILABLE",
+                    "historicalPolicy","UNKNOWN_NOT_INFERRED_FROM_LIVE_CONFIG",
+                    "error",failure.getClass().getSimpleName()));
+        }
+        return evidence;
+    }
+
+    /**
+     * Non-mutating compatibility checks against explicit versions. Distinguishes the registry's
+     * currently reported policy from evaluations under requested modes. Historical policy is not
+     * inferred from the live config endpoint.
+     */
+    static Map<String,Object> evaluate(JsonMapper json,List<String> hosts,String root,String authorization,
+            String subject,Map<String,Object> before,Map<String,Object> after) throws Exception {
+        int beforeVersion=(Integer)before.get("version");
+        int afterVersion=(Integer)after.get("version");
+        String afterSchema=fetchSchema(json,hosts,root,authorization,subject,afterVersion);
+        String beforeSchema=fetchSchema(json,hosts,root,authorization,subject,beforeVersion);
+        String afterType=String.valueOf(after.get("schemaType"));
+        String beforeType=String.valueOf(before.get("schemaType"));
+        var modes=List.of("BACKWARD","FORWARD","FULL","BACKWARD_TRANSITIVE","FORWARD_TRANSITIVE","FULL_TRANSITIVE");
+        var results=new java.util.LinkedHashMap<String,Object>();
+        for(String mode:modes) {
+            boolean forwardCompatible=check(json,hosts,root,authorization,subject,beforeVersion,afterSchema,afterType,mode);
+            boolean reverseCompatible=check(json,hosts,root,authorization,subject,afterVersion,beforeSchema,beforeType,mode);
+            results.put(mode,Map.of(
+                    "afterAgainstBefore",forwardCompatible,
+                    "beforeAgainstAfter",reverseCompatible,
+                    "source","SCHEMA_REGISTRY_COMPATIBILITY_API",
+                    "mutatesRegistry",false));
+        }
+        return Map.of(
+                "evaluatedModes",results,
+                "historicalPolicy","UNKNOWN_NOT_INFERRED_FROM_LIVE_CONFIG",
+                "note","currentPolicy is live registry configuration and may differ from the policy that applied historically");
+    }
+
+    private static String fetchSchema(JsonMapper json,List<String> hosts,String root,String authorization,
+            String subject,int version) throws Exception {
+        var response=get(json,hosts,root+"/subjects/"+subject+"/versions/"+version,authorization);
+        String schema=response.path("schema").asText("");
+        if(schema.isEmpty())throw new IOException("schema registry version body is unavailable");
+        return schema;
+    }
+
+    private static boolean check(JsonMapper json,List<String> hosts,String root,String authorization,
+            String subject,int againstVersion,String schema,String schemaType,String mode) throws Exception {
+        URI uri=OutboundUrlGuard.requireAllowlistedHttps(
+                root+"/compatibility/subjects/"+subject+"/versions/"+againstVersion+"?verbose=true",
+                hosts,InetAddress::getAllByName);
+        var request=(HttpsURLConnection)uri.toURL().openConnection(Proxy.NO_PROXY);
+        request.setRequestMethod("POST");
+        request.setConnectTimeout(2_000);
+        request.setReadTimeout(2_000);
+        request.setInstanceFollowRedirects(false);
+        request.setDoOutput(true);
+        request.setRequestProperty("Accept","application/vnd.schemaregistry.v1+json");
+        request.setRequestProperty("Content-Type","application/vnd.schemaregistry.v1+json");
+        if(authorization!=null&&!authorization.isBlank())request.setRequestProperty("Authorization",authorization);
+        // Compatibility level override is advisory; registries that ignore it still return is_compatible.
+        var body=json.writeValueAsBytes(Map.of(
+                "schema",schema,
+                "schemaType",schemaType,
+                "compatibility",mode));
+        try {
+            try(var out=request.getOutputStream()) {out.write(body);}
+            int status=request.getResponseCode();
+            if(status!=200)throw new IOException("schema registry compatibility evaluation unavailable");
+            try(var stream=request.getInputStream()) {
+                byte[] bytes=stream.readNBytes(1_048_577);
+                if(bytes.length>1_048_576)throw new IOException("schema registry compatibility response exceeds the limit");
+                return json.readTree(bytes).path("is_compatible").asBoolean(false);
+            }
+        } finally {
+            request.disconnect();
+        }
     }
 
     private static Map<String,Object> version(JsonMapper json,List<String> hosts,String root,String authorization,

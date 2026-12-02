@@ -59,11 +59,17 @@ public class IndexingService {
     private final RepositoryIndexLeaseManager repositoryLeases;
     private final PlatformMetrics metrics;
     private final java.util.concurrent.ThreadPoolExecutor workers;private final java.util.concurrent.Semaphore slots;
+    private ScipGenerationCoordinator scipGeneration;
     public IndexingService(JdbcTemplate j, RepositoryStore r, GitRepositoryManager g, CodeContextProperties p, EmbeddingModel e, ZoektIndexer zoekt,GraphifyIndexer graphify,org.springframework.transaction.PlatformTransactionManager tx, ContractIndexBuilder contractIndexBuilder, JsonMapper objectMapper, GraphSymbolBinder graphSymbolBinder, ConsumerContractIndexRefresher contractRefresher, PostgresContractIndexStore contractIndexes, RepositoryIndexLeaseManager repositoryLeases) {
         this(j,r,g,p,e,zoekt,graphify,tx,contractIndexBuilder,objectMapper,graphSymbolBinder,contractRefresher,contractIndexes,repositoryLeases,new PlatformMetrics(new SimpleMeterRegistry()));
     }
     @Autowired
     public IndexingService(JdbcTemplate j, RepositoryStore r, GitRepositoryManager g, CodeContextProperties p, EmbeddingModel e, ZoektIndexer zoekt,GraphifyIndexer graphify,org.springframework.transaction.PlatformTransactionManager tx, ContractIndexBuilder contractIndexBuilder, JsonMapper objectMapper, GraphSymbolBinder graphSymbolBinder, ConsumerContractIndexRefresher contractRefresher, PostgresContractIndexStore contractIndexes, RepositoryIndexLeaseManager repositoryLeases, PlatformMetrics metrics) { jdbc=j;repos=r;git=g;props=p;embeddings=e;this.zoekt=zoekt;this.graphify=graphify;this.transactions=new TransactionTemplate(tx);this.contractIndexBuilder=contractIndexBuilder;this.objectMapper=objectMapper;this.graphSymbolBinder=graphSymbolBinder;this.contractRefresher=contractRefresher;this.contractIndexes=contractIndexes;this.repositoryLeases=repositoryLeases;this.metrics=metrics;int n=Math.max(1,Math.min(16,p.maxIndexConcurrency()));this.slots=new java.util.concurrent.Semaphore(n);this.workers=new java.util.concurrent.ThreadPoolExecutor(n,n,0,java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.ArrayBlockingQueue<>(n),workerFactory->{Thread t=new Thread(workerFactory,"code-context-indexer");t.setDaemon(true);return t;}); }
+
+    @Autowired(required=false)
+    void setScipGeneration(ScipGenerationCoordinator scipGeneration) {
+        this.scipGeneration=scipGeneration;
+    }
 
     @Scheduled(fixedDelayString="${INDEX_POLL_MS:1500}")
     public void poll() {
@@ -84,34 +90,47 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
     public UUID enqueue(String owner,String name,String sha,String delivery) {
         RepositoryRecord repo=repos.find(owner,name).orElseThrow();
         String key=(delivery==null||delivery.isBlank()?repo.id()+":"+sha:delivery);
-        return jdbc.queryForObject("INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state) VALUES(?,?,?,?,'QUEUED') ON CONFLICT(idempotency_key) DO UPDATE SET idempotency_key=excluded.idempotency_key RETURNING id",(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,sha,key);
+        UUID job=jdbc.queryForObject("INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state) VALUES(?,?,?,?,'QUEUED') ON CONFLICT(idempotency_key) DO UPDATE SET idempotency_key=excluded.idempotency_key RETURNING id",(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,sha,key);
+        requestScip(repo.id(),sha,job);
+        return job;
     }
     public UUID enqueueSnapshot(UUID repositoryId, String commit) {
         if (!org.eclipse.jgit.lib.ObjectId.isId(commit)) {
             throw new IllegalArgumentException("an exact 40-character Git commit is required");
         }
         String sha = commit.toLowerCase(java.util.Locale.ROOT);
-        return jdbc.queryForObject("""
+        UUID job=jdbc.queryForObject("""
             INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state,isolated_snapshot)
             VALUES(?,?,?,?,'QUEUED',true) RETURNING id
             """, UUID.class, repositoryId, sha, sha, "snapshot:" + UUID.randomUUID());
+        requestScip(repositoryId,sha,job);
+        return job;
     }
 
     public UUID enqueuePullSnapshot(UUID repository,String commit,long pullNumber,String eventKey) {
-        return jdbc.queryForObject("""
+        UUID job=jdbc.queryForObject("""
             INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state,isolated_snapshot,requested_pull_number)
             VALUES(?,?,?,?,'QUEUED',true,?)
             ON CONFLICT(idempotency_key) DO UPDATE SET idempotency_key=excluded.idempotency_key RETURNING id
             """,UUID.class,repository,commit,commit,eventKey,pullNumber);
+        requestScip(repository,commit,job);
+        return job;
     }
 
     public UUID enqueueReference(UUID repository, String ref, String requestCommit, UUID delivery) {
         if (!GitRepositoryManager.isSnapshotRef(ref)) throw new IllegalArgumentException("invalid snapshot reference");
-        return jdbc.queryForObject("""
+        UUID job=jdbc.queryForObject("""
             INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state,isolated_snapshot,requested_ref)
             VALUES(?,?,?,?,'QUEUED',true,?)
             ON CONFLICT(idempotency_key) DO UPDATE SET idempotency_key=excluded.idempotency_key RETURNING id
             """,UUID.class,repository,requestCommit,requestCommit,delivery.toString(),ref);
+        requestScip(repository,requestCommit,job);
+        return job;
+    }
+
+    private void requestScip(UUID repository,String commit,UUID job) {
+        if(scipGeneration==null||commit==null||!commit.matches("[0-9a-fA-F]{40}"))return;
+        scipGeneration.request(repository,commit.toLowerCase(java.util.Locale.ROOT),job);
     }
 
     public UUID enqueueConfigurationChange(UUID repository,long revision) {
@@ -274,10 +293,20 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if(props.graphify().enabled()) {
                 graphify.buildAndPersist(repo,gen,sha,repositorySnapshot.revision(),graphifyBaseline,files);
             }
-            var kotlinAbi=buildAndPersistSemanticCallSites(repo,gen,files,sha);
+            var kotlinAbi=buildAndPersistSemanticCallSites(repo,gen,files,sha,previous);
+            String dependencyFingerprint=jdbc.query("""
+                SELECT string_agg(module_path||':'||fingerprint,',' ORDER BY module_path)
+                FROM maven_module_classpaths WHERE generation_id=?
+                """,(rs,n)->rs.getString(1),gen).stream().findFirst().orElse(null);
             if(scip!=null) {
                 scip.persist(jdbc,repo.id(),gen,sha,files);
-                jdbc.update("UPDATE index_generations SET scip_fingerprint=? WHERE id=?",scip.fingerprint(),gen);
+                String scipDeps=scip.dependencyFingerprint()==null?dependencyFingerprint:scip.dependencyFingerprint();
+                jdbc.update("UPDATE index_generations SET scip_fingerprint=?,scip_dependency_fingerprint=? WHERE id=?",
+                        scip.fingerprint(),scipDeps,gen);
+                ScipOccurrenceReconciler.reconcile(jdbc,repo.id(),gen,sha);
+                if(scipGeneration!=null)scipGeneration.markIngested(repo.id(),sha,scip.fingerprint(),scipDeps);
+            } else if(scipGeneration!=null) {
+                scipGeneration.request(repo.id(),sha,jobId);
             }
             if(job.isolatedSnapshot)publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,Readiness.SYMBOLS);
             buildAndPersistContractIndex(repo,gen,files,sha,kotlinAbi);
@@ -497,7 +526,7 @@ ON CONFLICT DO NOTHING
      * commit. External artifacts are deliberately absent until the repository's Maven classpath
      * is resolved. */
     private Map<String,com.wynk.codecontext.port.contract.source.KotlinAbiSurface> buildAndPersistSemanticCallSites(RepositoryRecord repo, UUID generation,
-                                                   List<GitRepositoryManager.SourceFile> files, String commit) throws Exception {
+                                                   List<GitRepositoryManager.SourceFile> files, String commit, UUID previous) throws Exception {
         Path snapshot=Files.createTempDirectory("code-context-semantic-");
         try {
             List<GitRepositoryManager.SourceFile> javaFiles=files.stream().filter(f->f.path().endsWith(".java")).toList();
@@ -552,9 +581,12 @@ ON CONFLICT DO NOTHING
                 }
             }
             for(var file:javaFiles){
-                Path source=snapshot.resolve(file.path()).normalize();
                 String module=moduleFor(snapshot,file.path(),mavenResult.modules());
                 var moduleCp=mavenResult.modules().stream().filter(m->m.modulePath().equals(module)).findFirst().orElse(null);
+                String classpathFingerprint=moduleCp==null?"none":moduleCp.fingerprint();
+                String analyzerVersion="javaparser-symbol-solver-3.27.1";
+                if(reuseJavaSemanticFile(repo,previous,generation,commit,file,classpathFingerprint,analyzerVersion))continue;
+                Path source=snapshot.resolve(file.path()).normalize();
                 List<Path> jars=new ArrayList<>(moduleCp==null?List.of():moduleCp.jars());
                 for(String visible:MavenSourceLayout.visibleModules(module,mavenResult.modules()))if(kotlinJars.containsKey(visible))jars.add(kotlinJars.get(visible));
                 List<Path> moduleRoots=MavenSourceLayout.sourceRoots(snapshot,module,roots,mavenResult.modules());
@@ -565,6 +597,7 @@ ON CONFLICT DO NOTHING
                 if(!result.parseComplete()){
                     jdbc.update("INSERT INTO semantic_call_sites(repository_id,generation_id,commit_sha,file_path,caller_class,caller_method,start_line,end_line,invocation,resolution_status,evidence,confidence,extractor_version) VALUES(?,?,?,?,NULL,NULL,1,1,?,'INCOMPLETE',?,0,'javaparser-symbol-solver-3.27.1')",
                             repo.id(),generation,commit,file.path(),"<file-analysis-incomplete>",result.failureReason());
+                    recordSemanticFingerprint(generation,file.path(),file.blobSha(),analyzerVersion,classpathFingerprint);
                     continue;
                 }
                 for(var call:result.callSites()){
@@ -576,9 +609,66 @@ ON CONFLICT DO NOTHING
                             ?ensureSemanticSymbol(repo,generation,commit,call.declaringType()+"#"+call.signature(),call.declaringType(),call.signature(),"METHOD","RESOLVED"):null;
                     persistSemanticCallSite(repo.id(),generation,commit,file.path(),call,evidence,caller,target,artifact,version);
                 }
+                recordSemanticFingerprint(generation,file.path(),file.blobSha(),analyzerVersion,classpathFingerprint);
             }
             return Map.copyOf(kotlinAbi);
         } finally {try(var paths=Files.walk(snapshot)){paths.sorted(Comparator.reverseOrder()).forEach(p->{try{Files.deleteIfExists(p);}catch(Exception ignored){}});}}
+    }
+
+    private boolean reuseJavaSemanticFile(RepositoryRecord repo,UUID previous,UUID generation,String commit,
+                                          GitRepositoryManager.SourceFile file,String classpathFingerprint,String analyzerVersion) {
+        if(previous==null)return false;
+        Boolean reusable=jdbc.queryForObject("""
+            SELECT EXISTS(
+              SELECT 1 FROM semantic_file_fingerprints f
+              JOIN generation_files gf ON gf.generation_id=f.generation_id AND gf.file_path=f.file_path
+              WHERE f.generation_id=? AND f.file_path=? AND f.source_blob=? AND f.analyzer_version=?
+                AND f.classpath_fingerprint=? AND gf.blob_sha=?)
+            """,Boolean.class,previous,file.path(),file.blobSha(),analyzerVersion,classpathFingerprint,file.blobSha());
+        if(!Boolean.TRUE.equals(reusable))return false;
+        // Ensure symbols referenced by reused call sites exist in the new generation.
+        jdbc.update("""
+            INSERT INTO semantic_symbols(repository_id,generation_id,commit_sha,symbol_key,declaring_type,signature,symbol_kind,resolution_status)
+            SELECT ?,?, ?,s.symbol_key,s.declaring_type,s.signature,s.symbol_kind,s.resolution_status
+            FROM semantic_symbols s
+            WHERE s.generation_id=? AND s.id IN (
+              SELECT caller_symbol_id FROM semantic_call_sites WHERE generation_id=? AND file_path=? AND caller_symbol_id IS NOT NULL
+              UNION SELECT target_symbol_id FROM semantic_call_sites WHERE generation_id=? AND file_path=? AND target_symbol_id IS NOT NULL)
+            ON CONFLICT(generation_id,symbol_key) DO NOTHING
+            """,repo.id(),generation,commit,previous,previous,file.path(),previous,file.path());
+        jdbc.update("""
+            INSERT INTO semantic_call_sites(repository_id,generation_id,commit_sha,file_path,caller_class,caller_method,
+              start_line,end_line,invocation,declaring_type,resolved_signature,parameter_types,return_type,
+              resolution_status,evidence,confidence,extractor_version,caller_symbol_id,target_symbol_id,
+              dependency_artifact,dependency_version)
+            SELECT ?,?,?,old.file_path,old.caller_class,old.caller_method,old.start_line,old.end_line,old.invocation,
+                   old.declaring_type,old.resolved_signature,old.parameter_types,old.return_type,old.resolution_status,
+                   old.evidence||'; SEMANTIC_REUSED',old.confidence,old.extractor_version,
+                   caller.id,target.id,old.dependency_artifact,old.dependency_version
+            FROM semantic_call_sites old
+            LEFT JOIN semantic_symbols old_caller ON old_caller.id=old.caller_symbol_id
+            LEFT JOIN semantic_symbols caller ON caller.generation_id=? AND caller.symbol_key=old_caller.symbol_key
+            LEFT JOIN semantic_symbols old_target ON old_target.id=old.target_symbol_id
+            LEFT JOIN semantic_symbols target ON target.generation_id=? AND target.symbol_key=old_target.symbol_key
+            WHERE old.generation_id=? AND old.file_path=?
+            """,repo.id(),generation,commit,generation,generation,previous,file.path());
+        jdbc.update("""
+            INSERT INTO semantic_call_edges(repository_id,generation_id,call_site_id,caller_symbol_id,target_symbol_id,
+              resolution_status,evidence,confidence)
+            SELECT ?,?,site.id,site.caller_symbol_id,site.target_symbol_id,site.resolution_status,site.evidence,site.confidence
+            FROM semantic_call_sites site
+            WHERE site.generation_id=? AND site.file_path=?
+              AND NOT EXISTS(SELECT 1 FROM semantic_call_edges e WHERE e.call_site_id=site.id)
+            """,repo.id(),generation,generation,file.path());
+        recordSemanticFingerprint(generation,file.path(),file.blobSha(),analyzerVersion,classpathFingerprint);
+        return true;
+    }
+
+    private void recordSemanticFingerprint(UUID generation,String filePath,String sourceBlob,String analyzerVersion,String classpathFingerprint) {
+        jdbc.update("""
+            INSERT INTO semantic_file_fingerprints(generation_id,file_path,source_blob,analyzer_version,classpath_fingerprint)
+            VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
+            """,generation,filePath,sourceBlob,analyzerVersion,classpathFingerprint);
     }
 
     Long persistSemanticCallSite(UUID repositoryId, UUID generationId, String commitSha, String filePath,

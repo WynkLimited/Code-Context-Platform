@@ -29,4 +29,21 @@ SELECT j.id,j.commit_sha,j.requested_commit_sha,j.requested_ref,j.generation_id,
                 "next",results.isEmpty()?after:results.getLast().get("id"));
     }
 
+    @GetMapping("/scip/{owner}/{name}/{commit}")
+    public Object scipRequest(@PathVariable String owner,@PathVariable String name,
+                              @PathVariable String commit,Authentication auth) {
+        if(!org.eclipse.jgit.lib.ObjectId.isId(commit))
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,"an exact 40-character Git commit is required");
+        return jdbc.queryForList("""
+            SELECT s.id,s.commit_sha,s.producer,s.state,s.attempt,s.artifact_sha256,s.dependency_fingerprint,
+                   s.error,s.created_at,s.updated_at
+            FROM scip_generation_requests s
+            JOIN repositories r ON r.id=s.repository_id AND r.enabled
+            JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+            WHERE r.owner=? AND r.name=? AND s.commit_sha=?
+            """,auth.getPrincipal(),owner,name,commit.toLowerCase(java.util.Locale.ROOT))
+                .stream().findFirst().orElseThrow();
+    }
+
 }

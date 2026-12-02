@@ -318,13 +318,25 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         if(openApiPath.length()>4096||!openApiPath.matches("(?i).+\\.(json|ya?ml)"))
             throw new IllegalArgumentException("OpenAPI path must identify a YAML or JSON document");
         var root=Path.of(repo.mirrorPath());
+        String beforeCommitSha=before.commit();
+        String afterCommitSha=after.commit();
         var result=new java.util.LinkedHashMap<String,Object>(
                 com.wynk.codecontext.port.contract.compat.OpenApiDiff.compare(oasdiffExecutable,oasdiffSha256,objectMapper,
-                    git.readFileAtRevision(root,before.commit(),openApiPath,1_048_576),
-                    git.readFileAtRevision(root,after.commit(),openApiPath,1_048_576),start));
-        result.put("repository",repo.key());result.put("beforeCommit",before.commit());result.put("afterCommit",after.commit());
+                    path -> readOpenApiSnapshot(root,beforeCommitSha,path),
+                    path -> readOpenApiSnapshot(root,afterCommitSha,path),
+                    openApiPath,start));
+        result.put("repository",repo.key());result.put("beforeCommit",beforeCommitSha);result.put("afterCommit",afterCommitSha);
         result.put("path",openApiPath);
         return result;
+    }
+
+    private String readOpenApiSnapshot(Path root,String commit,String path) {
+        if(path==null||path.isBlank()||path.contains("..")||path.startsWith("/")||path.contains(":"))return null;
+        try {
+            return git.readFileAtRevision(root,commit,path,1_048_576);
+        } catch(Exception missing) {
+            return null;
+        }
     }
 
     private java.util.Map<String,Object> contractDiff(RepositoryRecord repo,RepositoryStore.GenerationRevision before,
@@ -540,7 +552,6 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             throw new IllegalArgumentException("impact supports 1 to 3 hops and at most 25 explicit consumers");
         var result=new java.util.LinkedHashMap<String,Object>();
         result.put("repository",repo.key());result.put("beforeCommit",before.commit());result.put("afterCommit",after.commit());
-        result.put("consumerScope","EXPLICIT_COMMITS");
         result.put("crossRepositoryHops",hops);
         var left=contractIndexes.atGeneration(repo.id(),before.generation()).orElse(null);
         var right=contractIndexes.atGeneration(repo.id(),after.generation()).orElse(null);
@@ -549,21 +560,40 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             result.put("status","PROVIDER_CONTRACT_INDEX_INCOMPLETE");
             return result;
         }
-        var consumers=new java.util.LinkedHashMap<UUID,UUID>();
-        var unavailable=new java.util.ArrayList<java.util.Map<String,String>>();
-        for(var request:(consumerCommits==null?java.util.Map.<String,String>of():consumerCommits).entrySet()
-                .stream().sorted(java.util.Map.Entry.comparingByKey()).toList()) {
-            if(!exactCommit(request.getValue()))throw new IllegalArgumentException("consumer revisions must be exact commits");
-            var consumer=allowed(request.getKey());
-            if(consumer.id().equals(repo.id()))throw new IllegalArgumentException("provider cannot be selected as its own consumer");
-            var revision=repos.resolveGeneration(team(),consumer.id(),request.getValue());
-            if(revision.isEmpty())unavailable.add(java.util.Map.of("repository",consumer.key(),"requestedCommit",request.getValue()));
-            else consumers.put(consumer.id(),revision.get().generation());
-        }
         var changes=compatibility.compare(left.index().exports(),right.index().exports()).stream()
                 .filter(c -> contract==null||contract.isBlank()||c.contractKey().contains(contract)).toList();
+        var unavailable=new java.util.ArrayList<java.util.Map<String,String>>();
+        java.util.Map<UUID,UUID> consumers;
+        if(consumerCommits==null) {
+            // Self-sufficient Review path: discover authorized consumers at published default-branch revisions.
+            result.put("consumerScope","AUTHORIZED_PUBLISHED_DEFAULT");
+            result.put("revisionPolicy","PUBLISHED_DEFAULT_BRANCH");
+            consumers=null;
+        } else {
+            result.put("consumerScope","EXPLICIT_COMMITS");
+            result.put("revisionPolicy","CALLER_SUPPLIED");
+            consumers=new java.util.LinkedHashMap<>();
+            for(var request:consumerCommits.entrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).toList()) {
+                if(!exactCommit(request.getValue()))throw new IllegalArgumentException("consumer revisions must be exact commits");
+                var consumer=allowed(request.getKey());
+                if(consumer.id().equals(repo.id()))throw new IllegalArgumentException("provider cannot be selected as its own consumer");
+                var revision=repos.resolveGeneration(team(),consumer.id(),request.getValue());
+                if(revision.isEmpty())unavailable.add(java.util.Map.of("repository",consumer.key(),"requestedCommit",request.getValue(),
+                        "reason","SNAPSHOT_UNAVAILABLE"));
+                else consumers.put(consumer.id(),revision.get().generation());
+            }
+        }
         var resolution=impactResolver.resolveAtRevisions(team(),left,right,changes,consumers,hops);
-        result.put("status",consumers.isEmpty()?"CONSUMER_REVISIONS_UNRESOLVED":!unavailable.isEmpty()?"PARTIAL":resolution.status().name());
+        if(consumers==null) {
+            result.put("status",resolution.status().name());
+            result.put("resolvedConsumerRevisions",resolution.impacted().stream().map(candidate -> java.util.Map.of(
+                    "repository",candidate.repo().key(),"commit",candidate.commit(),
+                    "generation",candidate.generationId().toString(),"freshness",candidate.freshness().name(),
+                    "relationship",candidate.relationship())).toList());
+        } else {
+            result.put("status",consumers.isEmpty()&&!unavailable.isEmpty()?"CONSUMER_REVISIONS_UNRESOLVED"
+                    :!unavailable.isEmpty()?"PARTIAL":resolution.status().name());
+        }
         result.put("unavailableConsumerRevisions",unavailable);
         result.put("impactCandidates",resolution.impacted());
         result.put("semanticMethodImpacts",resolution.semanticMethodImpacts().stream().limit(200).toList());
@@ -571,7 +601,7 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         result.put("skippedRepositories",resolution.skipped());
         result.put("contractGraph",resolution.graph());
         var generations=resolution.impacted().stream().collect(java.util.stream.Collectors.toMap(
-                candidate->candidate.repo().key()+"@"+candidate.commit(),CrossRepoImpactResolver.Impacted::generationId));
+                candidate->candidate.repo().key()+"@"+candidate.commit(),CrossRepoImpactResolver.Impacted::generationId,(a,b)->a));
         result.put("callerChains",new com.wynk.codecontext.port.contract.graph.PublishedCallerChainResolver(jdbc)
                 .resolveAtRevisions(team(),resolution.semanticMethodImpacts().stream().limit(200).toList(),generations));
         return result;
