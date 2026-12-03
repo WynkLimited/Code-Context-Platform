@@ -7,11 +7,11 @@
 | Record | Current evidence |
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
-| Prior verification SHA | `805f56f31e0e9e4324f5961d7d8c719878495ba7` — CI run [47078693087](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47078693087) **failed** (unit 396 green; SCIP E2E OK; postgres-integration 21 tests: 10 fail / 1 error). |
-| Verified SHA under test | `d02e659896f96fd4a568ee028f07d795165a1b02` — CI [47087960312](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47087960312) **failed** (unit **396**/0/0/0; SCIP E2E OK; postgres-integration **21** tests: **3 fail / 0 error**). |
-| Green on that run | Graphify; early-text; intent coalesce; lifecycle/onboarding/refresh ITs; Flyway V30 least-privilege; Kotlin impact; REST ambiguity; most replica crash recovery. |
-| Remaining hosted gaps | (1) replica contender lease wait — unchanged across last 3 SHAs, stop retrying without new evidence; (2) failure-injection stub missed 4-arg `ZoektIndexer.index` (fix in flight); (3) isolated MCP default `read_file` publishedBeacon assert. |
-| Exact next action | Land 4-arg failure-injection stub; do not loop on unchanged replica contend. |
+| Prior hosted SHA | `5416a7420de8eceea70af5735de36733d217968c` — CI [47089766649](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47089766649) **failed** (unit **396**/0/0/0; SCIP E2E OK; postgres-integration **21** tests: **2 fail / 0 error**). |
+| Failures on `5416a74` | (1) `ApplicationReplicaConsistencyPostgresIT` contender lease assert; (2) `SharedLibraryImpactPostgresIT` isolated MCP default `publishedBeacon`. |
+| Concrete fixes in flight | Restored lease contend by removing Phase-1 claim `NOT EXISTS(... RUNNING)` gate that prevented same-repo contenders from reaching `tryAcquire` (fairness remains FIFO `available_at` + lease requeue). Default `Capability.TEXT` now excludes `isolated_snapshot` so late SCIP/PR snapshots cannot steal unscoped default read/search. |
+| Unit regression | `RepositoryStoreResolveGenerationTest` + `IndexingBuildIntentTest` green locally after the two fixes. |
+| Exact next action | Commit/push fixes; dispatch `ci.yml` on the resulting SHA; record green unit + postgres-integration before any phase-complete claim. |
 
 ## Phase 1–2 hosted verification — December 3, 2026
 

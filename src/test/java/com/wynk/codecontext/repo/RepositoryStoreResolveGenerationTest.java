@@ -28,6 +28,7 @@ class RepositoryStoreResolveGenerationTest {
         verify(jdbc).query(sql.capture(), any(RowMapper.class), any(), any());
         String query = sql.getValue();
         assertTrue(query.contains("g.text_ready"), query);
+        assertTrue(query.contains("NOT g.isolated_snapshot"), query);
         assertTrue(!query.contains("g.published"), query);
     }
 

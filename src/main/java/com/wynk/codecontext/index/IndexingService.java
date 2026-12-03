@@ -81,7 +81,6 @@ public class IndexingService {
 WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.repository_id
               WHERE j.state='QUEUED' AND j.available_at<=now() AND r.enabled
                 AND NOT EXISTS(SELECT 1 FROM repository_lifecycle_work w WHERE w.repository_id=j.repository_id AND w.state<>'DONE')
-                AND NOT EXISTS(SELECT 1 FROM index_jobs busy WHERE busy.repository_id=j.repository_id AND busy.state='RUNNING')
               ORDER BY j.available_at,j.created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1)
               UPDATE index_jobs SET state='RUNNING',attempt=attempt+1,updated_at=now() WHERE id=(SELECT id FROM candidate) RETURNING id""",(rs,n)->rs.getObject(1,UUID.class));
             if(ids.isEmpty()){slots.release();break;}

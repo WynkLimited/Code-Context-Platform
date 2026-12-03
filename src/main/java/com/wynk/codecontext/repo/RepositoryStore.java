@@ -108,7 +108,9 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
             case EMBEDDINGS -> "g.embeddings_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
         };
         String defaultFilter=switch(capability) {
-            case TEXT -> "g.text_ready";
+            // Default TEXT must ignore isolated snapshot generations so a late SCIP/PR snapshot
+            // cannot steal the unscoped default read/search pointer from the default-branch lineage.
+            case TEXT -> "g.text_ready AND NOT g.isolated_snapshot";
             case SYMBOLS -> "g.published AND g.symbols_ready";
             case EMBEDDINGS -> "g.published AND g.embeddings_ready";
             case COMPLETE -> "g.published";
