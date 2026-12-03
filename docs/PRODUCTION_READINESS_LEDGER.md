@@ -1,7 +1,6 @@
 # Production readiness ledger
 
-**Authoritative** production-readiness progress for Code Context Platform.  
-Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable evidence.
+**Historical engineering verification ledger.** The December 3, 2026 HLD assessment and delivery plan are current. Use the [assessment](PRODUCTION_ACCEPTANCE_REPORT.md) for the release verdict, the [backlog](DEVELOPMENT_BACKLOG.md) for all new work and the [progress ledger](IMPLEMENTATION_PROGRESS.md) for resume evidence. The fixture decisions below are retained at their original scope.
 
 | Field | Value |
 |---|---|

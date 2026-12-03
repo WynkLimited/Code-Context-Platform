@@ -15,6 +15,7 @@ Required environment:
 
 Optional:
   SCIP_JAVA_FILES       Space-separated relative .java paths (default: discover src/main/java/**/*.java, max 64)
+  SCIP_MAVEN_LOCAL_REPO Local Maven repository for dependency resolution (default: \$HOME/.m2/repository)
   DRY_RUN=1             Print planned actions without executing the indexer
 EOF
 }
@@ -87,6 +88,66 @@ for request in "${requests[@]}"; do
     continue
   fi
 
+  module_identity="unresolved"
+  dependency_fingerprint="classpath-free"
+  classpath_export=""
+  if [[ -f "$source_root/pom.xml" ]] && command -v mvn >/dev/null 2>&1; then
+    local_repo="${SCIP_MAVEN_LOCAL_REPO:-$HOME/.m2/repository}"
+    cp_file="$(mktemp)"
+    deps_file="$(mktemp)"
+    set +e
+    (
+      cd "$source_root"
+      mvn -B -q -DskipTests \
+        -Dmaven.repo.local="$local_repo" \
+        org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath \
+        -Dmdep.outputFile="$cp_file" \
+        -Dmdep.pathSeparator=: \
+        org.apache.maven.plugins:maven-dependency-plugin:3.6.1:list \
+        -DincludeScope=compile \
+        -DoutputFile="$deps_file" \
+        -DoutputAbsoluteArtifactFilename=true
+    )
+    mvn_status=$?
+    set -e
+    if [[ $mvn_status -eq 0 && -s "$cp_file" ]]; then
+      classpath_export="$(tr -d '\n' < "$cp_file")"
+      module_identity="$(python3 - <<'PY' "$source_root/pom.xml"
+import re,sys
+text=open(sys.argv[1],encoding='utf-8').read()
+def tag(name):
+    m=re.search(rf'<{name}>([^<]+)</{name}>', text)
+    return m.group(1).strip() if m else ''
+print(':'.join(x for x in (tag('groupId'),tag('artifactId'),tag('version')) if x) or 'maven-module')
+PY
+)"
+      dependency_fingerprint="$(python3 - <<'PY' "$deps_file" "$commit"
+import hashlib,re,sys
+path,commit=sys.argv[1],sys.argv[2]
+rows=[]
+for line in open(path,encoding='utf-8'):
+    line=line.strip()
+    if not line or line.startswith('The following') or line.startswith(' ')==False and ':' not in line:
+        # dependency:list lines look like: group:artifact:jar:version:scope
+        pass
+    m=re.match(r'^([\w.-]+):([\w.-]+):([\w.-]+):([^:\s]+)(?::(\w+))?$', line)
+    if not m:
+        m=re.search(r'([\w.-]+):([\w.-]+):([\w.-]+):([^:\s]+)(?::(\w+))?', line)
+    if m:
+        rows.append(':'.join(m.group(i) for i in range(1,5)))
+rows=sorted(set(rows))
+h=hashlib.sha256()
+h.update(commit.encode())
+for row in rows:
+    h.update(b'\n'); h.update(row.encode())
+print(h.hexdigest() if rows else 'classpath-free')
+PY
+)"
+      export CCP_SCIP_DEPENDENCY_CLASSPATH="$classpath_export"
+    fi
+    rm -f "$cp_file" "$deps_file"
+  fi
+
   tmp="$(mktemp)"
   set +e
   (
@@ -115,7 +176,7 @@ for request in "${requests[@]}"; do
   blobs_json+="}"
 
   cat > "$manifest" <<EOF
-{"commit":"$commit","scipJavaVersion":"0.14.2","sha256":"$sha","blobs":$blobs_json,"producer":"scip-outbox-producer","moduleIdentity":"local-fixture","dependencyFingerprint":"producer-local","compilerVersion":"temurin-21","indexerVersion":"scip-java-0.14.2"}
+{"commit":"$commit","scipJavaVersion":"0.14.2","sha256":"$sha","blobs":$blobs_json,"producer":"scip-outbox-producer","moduleIdentity":"$module_identity","dependencyFingerprint":"$dependency_fingerprint","compilerVersion":"temurin-21","indexerVersion":"scip-java-0.14.2"}
 EOF
-  echo "published inbox artifact $artifact sha256=$sha"
+  echo "published inbox artifact $artifact sha256=$sha module=$module_identity deps=$dependency_fingerprint"
 done

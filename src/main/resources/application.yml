@@ -5,6 +5,12 @@ spring:
     url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/code_context}
     username: ${DATABASE_USER:code_context}
     password: ${DATABASE_PASSWORD:local_only_change_me}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:5000}
+      # Default session budget leaves headroom for indexing; MCP tools tighten per-call below.
+      connection-init-sql: "SET statement_timeout TO '120s'"
   flyway:
     enabled: true
     locations: classpath:db/migration

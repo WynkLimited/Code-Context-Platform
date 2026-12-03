@@ -25,6 +25,9 @@ public class GenerationRetentionService {
                         SELECT h.id FROM index_generations h WHERE h.repository_id=g.repository_id AND NOT h.isolated_snapshot
                         AND EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=h.repository_id AND j.generation_id=h.id AND j.commit_sha=h.commit_sha AND j.state='SUCCEEDED')
                         ORDER BY h.generation DESC LIMIT 2)
+                      AND g.id NOT IN (
+                        SELECT tip.id FROM index_generations tip WHERE tip.repository_id=g.repository_id AND tip.text_ready
+                        ORDER BY tip.generation DESC LIMIT 2)
                       AND NOT EXISTS(SELECT 1 FROM snapshot_git_references ref JOIN repositories r ON r.id=ref.repository_id
                         AND r.enabled AND r.configuration_revision=ref.repository_revision
                         WHERE ref.repository_id=g.repository_id AND ref.repository_revision=g.repository_revision AND ref.commit_sha=g.commit_sha

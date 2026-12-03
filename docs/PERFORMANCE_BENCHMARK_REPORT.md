@@ -9,7 +9,7 @@ Host: Darwin ARM, ~16 GiB RAM (below documented ≥32 GiB pilot class). Stack: d
 | Target | Result on this fixture run |
 |---|---|
 | Push→text-searchable p95 ≤ 60 s | Three fixture index jobs SUCCEEDED in **8.2 s** wall (queue + index); not production corpus |
-| Bounded MCP p95 ≤ 300 ms | Sequential overall p95 **60.9 ms**; concurrent (4) overall p95 **113.4 ms** → **PASS on fixtures** |
+| Bounded MCP p95 ≤ 300 ms | Sequential overall p95 **60.9 ms**. Concurrent (4) overall p95 **113.4 ms**. Success-only SLO acceptance pending. |
 
 ## MCP tool latency (`scripts/mcp-tool-latency-probe.py`)
 

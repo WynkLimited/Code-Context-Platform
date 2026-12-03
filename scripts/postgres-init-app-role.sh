@@ -11,6 +11,7 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'code_context_app')
 
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 GRANT CONNECT ON DATABASE code_context TO code_context_app;
 GRANT USAGE, CREATE ON SCHEMA public TO code_context_app;
 SQL

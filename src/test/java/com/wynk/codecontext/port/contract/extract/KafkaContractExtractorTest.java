@@ -37,12 +37,12 @@ class KafkaContractExtractorTest {
         var extractor = new KafkaContractExtractor();
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(Set.of("kafka:campaign-events", "kafka:spring-output"),
+        assertEquals(Set.of("kafka:_:campaign-events", "kafka:_:spring-output"),
                 extractor.extractExports(repo).stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-audit", "kafka:spring-input"),
+        assertEquals(Set.of("kafka:_:campaign-audit", "kafka:_:spring-input"),
                 extractor.extractImports(repo).stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
         var campaign = extractor.extractExports(repo).stream()
-                .filter(value -> value.canonicalKey().equals("kafka:campaign-events"))
+                .filter(value -> value.canonicalKey().equals("kafka:_:campaign-events"))
                 .findFirst().orElseThrow();
         assertEquals("schemas/campaign.avsc", campaign.metadata().get("schemaFile"));
         assertEquals("fields{id:string:required,tag:string:optional}", campaign.metadata().get("signature"));
@@ -92,7 +92,7 @@ class KafkaContractExtractorTest {
                 mp.messaging.outgoing.orders.topic=${messaging.orders.topic}
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
-        assertEquals(Set.of("kafka:order-events"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:order-events"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
@@ -102,9 +102,9 @@ class KafkaContractExtractorTest {
         Files.writeString(root.resolve("producer.py"), "producer.produce(\"campaign-audit\", value=b\"x\")");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(Set.of("kafka:campaign-audit"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:campaign-audit"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractImports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
@@ -126,9 +126,9 @@ class KafkaContractExtractorTest {
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractImports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
@@ -163,9 +163,9 @@ class KafkaContractExtractorTest {
         assertEquals("campaign-events", ContractValueResolver.resolve("CAMPAIGN_TOPIC",
                 ContractValueResolver.constants(producer.content()), ContractValueResolver.properties(files)));
 
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractImports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
@@ -174,9 +174,9 @@ class KafkaContractExtractorTest {
         Files.writeString(root.resolve("client.ts"), "producer.send({ topic: 'campaign-audit', messages: [] });\nconsumer.subscribe({ topic: 'campaign-events' });");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(Set.of("kafka:campaign-audit"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:campaign-audit"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractImports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
@@ -186,9 +186,9 @@ class KafkaContractExtractorTest {
         Files.writeString(root.resolve("client.cs"), "await producer.ProduceAsync(\"campaign-output\", message); consumer.Subscribe(\"campaign-input\");");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(Set.of("kafka:campaign-audit", "kafka:campaign-output"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:campaign-audit", "kafka:_:campaign-output"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-input"), new KafkaContractExtractor().extractImports(repo)
+        assertEquals(Set.of("kafka:_:campaign-input"), new KafkaContractExtractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
@@ -197,9 +197,9 @@ class KafkaContractExtractorTest {
         Files.writeString(root.resolve("client.rs"), "producer.send(FutureRecord::to(\"campaign-audit\"), timeout); consumer.subscribe(&[\"campaign-events\"]);");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(Set.of("kafka:campaign-audit"), new KafkaContractExtractor().extractExports(repo)
+        assertEquals(Set.of("kafka:_:campaign-audit"), new KafkaContractExtractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(Set.of("kafka:campaign-events"), new KafkaContractExtractor().extractImports(repo)
+        assertEquals(Set.of("kafka:_:campaign-events"), new KafkaContractExtractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 }

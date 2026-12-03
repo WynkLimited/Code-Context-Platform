@@ -1,8 +1,5 @@
 package com.wynk.codecontext.index;
 
-import com.github.javaparser.StaticJavaParser;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.wynk.codecontext.config.CodeContextProperties;
 import com.wynk.codecontext.model.RepositoryRecord;
 import com.wynk.codecontext.port.contract.ContractIndexBuilder;
@@ -61,12 +58,14 @@ public class IndexingService {
     private final RepositoryIndexLeaseManager repositoryLeases;
     private final PlatformMetrics metrics;
     private final java.util.concurrent.ThreadPoolExecutor workers;private final java.util.concurrent.Semaphore slots;
+    private final GenerationPublication publication;
+    private final FileChunkIndexer fileChunkIndexer;
     private ScipGenerationCoordinator scipGeneration;
     public IndexingService(JdbcTemplate j, RepositoryStore r, GitRepositoryManager g, CodeContextProperties p, EmbeddingModel e, ZoektIndexer zoekt,GraphifyIndexer graphify,org.springframework.transaction.PlatformTransactionManager tx, ContractIndexBuilder contractIndexBuilder, JsonMapper objectMapper, GraphSymbolBinder graphSymbolBinder, ConsumerContractIndexRefresher contractRefresher, PostgresContractIndexStore contractIndexes, RepositoryIndexLeaseManager repositoryLeases) {
         this(j,r,g,p,e,zoekt,graphify,tx,contractIndexBuilder,objectMapper,graphSymbolBinder,contractRefresher,contractIndexes,repositoryLeases,new PlatformMetrics(new SimpleMeterRegistry()));
     }
     @Autowired
-    public IndexingService(JdbcTemplate j, RepositoryStore r, GitRepositoryManager g, CodeContextProperties p, EmbeddingModel e, ZoektIndexer zoekt,GraphifyIndexer graphify,org.springframework.transaction.PlatformTransactionManager tx, ContractIndexBuilder contractIndexBuilder, JsonMapper objectMapper, GraphSymbolBinder graphSymbolBinder, ConsumerContractIndexRefresher contractRefresher, PostgresContractIndexStore contractIndexes, RepositoryIndexLeaseManager repositoryLeases, PlatformMetrics metrics) { jdbc=j;repos=r;git=g;props=p;embeddings=e;this.zoekt=zoekt;this.graphify=graphify;this.transactions=new TransactionTemplate(tx);this.contractIndexBuilder=contractIndexBuilder;this.objectMapper=objectMapper;this.graphSymbolBinder=graphSymbolBinder;this.contractRefresher=contractRefresher;this.contractIndexes=contractIndexes;this.repositoryLeases=repositoryLeases;this.metrics=metrics;int n=Math.max(1,Math.min(16,p.maxIndexConcurrency()));this.slots=new java.util.concurrent.Semaphore(n);this.workers=new java.util.concurrent.ThreadPoolExecutor(n,n,0,java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.ArrayBlockingQueue<>(n),workerFactory->{Thread t=new Thread(workerFactory,"code-context-indexer");t.setDaemon(true);return t;}); }
+    public IndexingService(JdbcTemplate j, RepositoryStore r, GitRepositoryManager g, CodeContextProperties p, EmbeddingModel e, ZoektIndexer zoekt,GraphifyIndexer graphify,org.springframework.transaction.PlatformTransactionManager tx, ContractIndexBuilder contractIndexBuilder, JsonMapper objectMapper, GraphSymbolBinder graphSymbolBinder, ConsumerContractIndexRefresher contractRefresher, PostgresContractIndexStore contractIndexes, RepositoryIndexLeaseManager repositoryLeases, PlatformMetrics metrics) { jdbc=j;repos=r;git=g;props=p;embeddings=e;this.zoekt=zoekt;this.graphify=graphify;this.transactions=new TransactionTemplate(tx);this.contractIndexBuilder=contractIndexBuilder;this.objectMapper=objectMapper;this.graphSymbolBinder=graphSymbolBinder;this.contractRefresher=contractRefresher;this.contractIndexes=contractIndexes;this.repositoryLeases=repositoryLeases;this.metrics=metrics;this.publication=new GenerationPublication(j,this.transactions);this.fileChunkIndexer=new FileChunkIndexer(j,p,e);int n=Math.max(1,Math.min(16,p.maxIndexConcurrency()));this.slots=new java.util.concurrent.Semaphore(n);this.workers=new java.util.concurrent.ThreadPoolExecutor(n,n,0,java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.ArrayBlockingQueue<>(n),workerFactory->{Thread t=new Thread(workerFactory,"code-context-indexer");t.setDaemon(true);return t;}); }
 
     @Autowired(required=false)
     void setScipGeneration(ScipGenerationCoordinator scipGeneration) {
@@ -82,6 +81,7 @@ public class IndexingService {
 WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.repository_id
               WHERE j.state='QUEUED' AND j.available_at<=now() AND r.enabled
                 AND NOT EXISTS(SELECT 1 FROM repository_lifecycle_work w WHERE w.repository_id=j.repository_id AND w.state<>'DONE')
+                AND NOT EXISTS(SELECT 1 FROM index_jobs busy WHERE busy.repository_id=j.repository_id AND busy.state='RUNNING')
               ORDER BY j.available_at,j.created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1)
               UPDATE index_jobs SET state='RUNNING',attempt=attempt+1,updated_at=now() WHERE id=(SELECT id FROM candidate) RETURNING id""",(rs,n)->rs.getObject(1,UUID.class));
             if(ids.isEmpty()){slots.release();break;}
@@ -91,10 +91,36 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
     }
     public UUID enqueue(String owner,String name,String sha,String delivery) {
         RepositoryRecord repo=repos.find(owner,name).orElseThrow();
-        String key=(delivery==null||delivery.isBlank()?repo.id()+":"+sha:delivery);
-        UUID job=jdbc.queryForObject("INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state) VALUES(?,?,?,?,'QUEUED') ON CONFLICT(idempotency_key) DO UPDATE SET idempotency_key=excluded.idempotency_key RETURNING id",(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,sha,key);
+        // Coalesce by repository + commit + build intent. Distinct rebuild/SCIP/config deliveries keep their keys.
+        String normalized=sha==null?"":sha.toLowerCase(java.util.Locale.ROOT);
+        String intent=buildIntent(delivery);
+        boolean distinctIntent=delivery!=null&&(delivery.startsWith("manual-")||delivery.startsWith("scip-late:")
+                ||delivery.startsWith("force:")||delivery.startsWith("configuration:"));
+        String key=distinctIntent?delivery:repo.id()+":"+normalized+":"+intent;
+        UUID job=jdbc.queryForObject("""
+            INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state)
+            VALUES(?,?,?,?,'QUEUED')
+            ON CONFLICT(idempotency_key) DO UPDATE SET
+              state=CASE WHEN index_jobs.state='FAILED' THEN 'QUEUED' ELSE index_jobs.state END,
+              attempt=CASE WHEN index_jobs.state='FAILED' THEN 0 ELSE index_jobs.attempt END,
+              available_at=CASE WHEN index_jobs.state='FAILED' THEN now() ELSE index_jobs.available_at END,
+              error=CASE WHEN index_jobs.state='FAILED' THEN NULL ELSE index_jobs.error END,
+              updated_at=now()
+            RETURNING id
+            """,(rs,n)->rs.getObject(1,UUID.class),repo.id(),sha,sha,key);
         requestScip(repo.id(),sha,job);
         return job;
+    }
+
+    /** Normalize delivery into a coalesceable build intent (index/rebuild/scip-late/configuration/manual). */
+    static String buildIntent(String delivery) {
+        if(delivery==null||delivery.isBlank())return "index";
+        if(delivery.startsWith("force:")||delivery.startsWith("rebuild:"))return "rebuild";
+        if(delivery.startsWith("scip-late:"))return "scip-late";
+        if(delivery.startsWith("configuration:"))return "configuration";
+        if(delivery.startsWith("manual-"))return "manual";
+        if(delivery.startsWith("scheduled-head:"))return "index";
+        return "index";
     }
     public UUID enqueueSnapshot(UUID repositoryId, String commit) {
         if (!org.eclipse.jgit.lib.ObjectId.isId(commit)) {
@@ -103,8 +129,15 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
         String sha = commit.toLowerCase(java.util.Locale.ROOT);
         UUID job=jdbc.queryForObject("""
             INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state,isolated_snapshot)
-            VALUES(?,?,?,?,'QUEUED',true) RETURNING id
-            """, UUID.class, repositoryId, sha, sha, "snapshot:" + UUID.randomUUID());
+            VALUES(?,?,?,?,'QUEUED',true)
+            ON CONFLICT(idempotency_key) DO UPDATE SET
+              state=CASE WHEN index_jobs.state='FAILED' THEN 'QUEUED' ELSE index_jobs.state END,
+              attempt=CASE WHEN index_jobs.state='FAILED' THEN 0 ELSE index_jobs.attempt END,
+              available_at=CASE WHEN index_jobs.state='FAILED' THEN now() ELSE index_jobs.available_at END,
+              error=CASE WHEN index_jobs.state='FAILED' THEN NULL ELSE index_jobs.error END,
+              updated_at=now()
+            RETURNING id
+            """, UUID.class, repositoryId, sha, sha, "snapshot:" + repositoryId + ":" + sha);
         requestScip(repositoryId,sha,job);
         return job;
     }
@@ -204,7 +237,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if(reference!=null) {
                 transactions.executeWithoutResult(status -> {
                     lease.fenceTransaction();
-                    requireConfiguration(repo.id(),repositorySnapshot.revision());
+                    publication.requireConfiguration(repo.id(),repositorySnapshot.revision());
                     if(sha==null) {
                         jdbc.update("DELETE FROM snapshot_git_references WHERE repository_id=? AND repository_revision=? AND git_ref=?",
                                 repo.id(),repositorySnapshot.revision(),job.ref);
@@ -222,7 +255,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if (!job.isolatedSnapshot) {
                 transactions.executeWithoutResult(status -> {
                     lease.fenceTransaction();
-                    requireConfiguration(repo.id(),repositorySnapshot.revision());
+                    publication.requireConfiguration(repo.id(),repositorySnapshot.revision());
                     upsertRef(repo.id(),repositorySnapshot.revision(),"refs/heads/"+repo.defaultBranch(),sha);
                 });
             }
@@ -241,9 +274,9 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                     """,(rs,n)->rs.getObject(1,UUID.class),repo.id(),repositorySnapshot.revision(),sha)
                         .stream().findFirst().orElse(null);
                 if(textGeneration==null) {
-                    textGeneration=createGeneration(repo.id(),repositorySnapshot.revision(),sha,true);
+                    textGeneration=publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,true);
                     zoekt.index(repo,root,textGeneration,sha);
-                    publishReadiness(repo.id(),repositorySnapshot.revision(),textGeneration,lease,Readiness.TEXT);
+                    publication.publishReadiness(repo.id(),repositorySnapshot.revision(),textGeneration,lease,GenerationPublication.Readiness.TEXT);
                 }
             }
             // Corrupt or mismatched inbox artifacts must not fail AST/Kotlin/Graphify indexing.
@@ -263,7 +296,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                 if (existing.isPresent() && matchesScip(existing.get().generationId(),scip) && contractIndexes.freshness(existing.get()) == ContractModels.IndexFreshness.CURRENT) {
                     transactions.execute(status -> {
                         lease.fenceTransaction();
-                        requireConfiguration(repo.id(), repositorySnapshot.revision());
+                        publication.requireConfiguration(repo.id(), repositorySnapshot.revision());
                         markSucceeded(jobId, job.attempt, existing.get().generationId());
                         return null;
                     });
@@ -273,11 +306,11 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if(!job.isolatedSnapshot&&sha.equals(published)&&embeddingSpace.fingerprint().equals(publishedSpace)) {
                 var currentIndex=contractIndexes.published(repo.id());
                 if(currentIndex.isPresent() && matchesScip(currentIndex.get().generationId(),scip) && contractIndexes.freshness(currentIndex.get())==ContractModels.IndexFreshness.CURRENT) {
-                    transactions.execute(status->{lease.fenceTransaction(); requireConfiguration(repo.id(),repositorySnapshot.revision());markSucceeded(jobId,job.attempt,currentIndex.get().generationId()); return null;});return;
+                    transactions.execute(status->{lease.fenceTransaction(); publication.requireConfiguration(repo.id(),repositorySnapshot.revision());markSucceeded(jobId,job.attempt,currentIndex.get().generationId()); return null;});return;
                 }
             }
             List<GitRepositoryManager.SourceFile> files=git.filesAt(root,sha);
-            UUID gen=textGeneration==null?createGeneration(repo.id(),repositorySnapshot.revision(),sha,job.isolatedSnapshot):textGeneration;
+            UUID gen=textGeneration==null?publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,job.isolatedSnapshot):textGeneration;
             jdbc.update("UPDATE index_generations SET embedding_fingerprint=?,embedding_metadata=?::jsonb WHERE id=?",
                     embeddingSpace.fingerprint(),objectMapper.writeValueAsString(embeddingSpace.metadata()),gen);
             com.wynk.codecontext.ops.IndexingLogContext.generation(gen);
@@ -290,18 +323,24 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                         ||!embeddingSpace.fingerprint().equals(publishedSpace))previous=null;
             }
             jdbc.batchUpdate("INSERT INTO generation_files(generation_id,file_path,blob_sha) VALUES(?,?,?)",files,500,(ps,f)->{ps.setObject(1,gen);ps.setString(2,f.path());ps.setString(3,f.blobSha());});
-            if(job.isolatedSnapshot&&textGeneration==null) {
+            // Publish text before embeddings/graph/contracts so pushes are searchable while slower analysis runs.
+            // Isolated snapshots already stage text above when creating textGeneration; default path stages here.
+            boolean textAlreadyReady=textGeneration!=null;
+            if(!textAlreadyReady) {
                 zoekt.index(repo,root,gen,sha);
-                publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,Readiness.TEXT);
+                publication.publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,GenerationPublication.Readiness.TEXT);
             }
             Map<String,String> oldFiles=previous==null?Map.of():jdbc.query("SELECT file_path,blob_sha FROM generation_files WHERE generation_id=?",rs->{Map<String,String> m=new HashMap<>();while(rs.next())m.put(rs.getString(1),rs.getString(2));return m;},previous);
+            boolean embeddingsRequired=true;
             for(var f:files) {
-                if(!f.blobSha().equals(oldFiles.get(f.path())))indexFile(repo,gen,f,previous,embeddingSpace);
+                if(!f.blobSha().equals(oldFiles.get(f.path()))) {
+                    fileChunkIndexer.indexFile(repo,gen,f,previous,embeddingSpace,embeddingsRequired);
+                }
             }
-            if(previous!=null)copyUnchangedFiles(previous,gen);
+            if(previous!=null)fileChunkIndexer.copyUnchangedFiles(previous,gen);
             if(job.isolatedSnapshot) {
                 embeddingSpace.requireCurrent(embeddings);
-                publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,Readiness.EMBEDDINGS);
+                publication.publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,GenerationPublication.Readiness.EMBEDDINGS);
             }
             if(props.graphify().enabled()) {
                 graphify.buildAndPersist(repo,gen,sha,repositorySnapshot.revision(),graphifyBaseline,files);
@@ -312,45 +351,50 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                 SELECT string_agg(module_path||':'||coalesce(classpath_fingerprint,''),',' ORDER BY module_path)
                 FROM maven_module_classpaths WHERE generation_id=?
                 """,(rs,n)->rs.getString(1),gen).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
+            String scipDeps=null;
             if(scip!=null) {
                 scip.persist(jdbc,repo.id(),gen,sha,files);
-                String scipDeps=scip.dependencyFingerprint()==null?dependencyFingerprint:scip.dependencyFingerprint();
+                scipDeps=scip.dependencyFingerprint()==null?dependencyFingerprint:scip.dependencyFingerprint();
                 jdbc.update("UPDATE index_generations SET scip_fingerprint=?,scip_dependency_fingerprint=? WHERE id=?",
                         scip.fingerprint(),scipDeps,gen);
                 ScipOccurrenceReconciler.reconcile(jdbc,repo.id(),gen,sha);
-                if(scipGeneration!=null)scipGeneration.markIngested(repo.id(),sha,scip.fingerprint(),scipDeps);
             } else if(scipGeneration!=null) {
                 scipGeneration.request(repo.id(),sha,jobId);
             }
-            if(job.isolatedSnapshot)publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,Readiness.SYMBOLS);
+            if(job.isolatedSnapshot)publication.publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,GenerationPublication.Readiness.SYMBOLS);
             buildAndPersistContractIndex(repo,gen,files,sha,kotlinAbi);
             if (!job.isolatedSnapshot) {
                 contractRefresher.refreshGeneration(gen);
-                zoekt.index(repo, root, gen);
             }
             embeddingSpace.requireCurrent(embeddings);
             // Atomic visibility: previous generation stays published until every stage above succeeds.
+            // Text-ready shards for retired generations are retained until GenerationRetentionService
+            // deletes database facts and enqueues matching Zoekt cleanup together.
+            // SCIP is marked ingested only after the fenced publication succeeds (T2.2 / CCP-06).
             lease.assertOwned();
-            transactions.execute(status->{lease.fenceTransaction();requireConfiguration(repo.id(),repositorySnapshot.revision());
+            final ScipArtifact publishedScip=scip;
+            final String publishedScipDeps=scipDeps;
+            transactions.execute(status->{lease.fenceTransaction();publication.requireConfiguration(repo.id(),repositorySnapshot.revision());
                 if (job.isolatedSnapshot) {
-                    markReadiness(gen,Readiness.CONTRACTS);
+                    publication.markReadiness(gen,GenerationPublication.Readiness.CONTRACTS);
                     jdbc.update("UPDATE index_generations SET snapshot_ready=true WHERE id=?", gen);
                 } else {
                     jdbc.update("UPDATE index_generations SET published=false WHERE repository_id=?",repo.id());
                     if (jdbc.update("UPDATE index_generations SET published=true WHERE id=?",gen) != 1)
                         throw new IllegalStateException("generation disappeared before publication");
-                    for(var capability:Readiness.values())markReadiness(gen,capability);
+                    for(var capability:GenerationPublication.Readiness.values())publication.markReadiness(gen,capability);
                     contractRefresher.pruneSupersededRelationships();
                 }
-                markSucceeded(jobId,job.attempt,gen);return null;});
-            if (job.isolatedSnapshot) return;
-            List<UUID> obsoleteZoektGenerations=jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND NOT published AND NOT snapshot_ready AND NOT (isolated_snapshot AND text_ready)",(rs,n)->rs.getObject(1,UUID.class),repo.id());
-            for(UUID obsolete:obsoleteZoektGenerations) {
-                try { zoekt.removeGeneration(repo,obsolete); }
-                catch(Exception cleanupFailure) {
-                    LOGGER.warn("Zoekt obsolete generation cleanup failed for repo={} generation={}: {}",repo.key(),obsolete,AuditRedaction.redact(cleanupFailure.toString()));
+                markSucceeded(jobId,job.attempt,gen);
+                try {
+                    writeGenerationManifest(gen,embeddingSpace,publishedScip,publishedScipDeps,dependencyFingerprint);
+                } catch(Exception manifestFailure) {
+                    throw new IllegalStateException("generation manifest persistence failed",manifestFailure);
                 }
-            }
+                if(publishedScip!=null&&scipGeneration!=null) {
+                    scipGeneration.markIngested(repo.id(),sha,publishedScip.fingerprint(),publishedScipDeps);
+                }
+                return null;});
         } catch(Exception e) {
             String sqlDiagnostics = sqlDiagnosticChain(e);
             if (!sqlDiagnostics.isBlank()) LOGGER.error("Database failure while indexing job {}: {}", jobId, AuditRedaction.redact(sqlDiagnostics));
@@ -358,17 +402,27 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             retryJob(jobId,job,e);
         }
     }
-    private UUID createGeneration(UUID repository,long revision,String commit,boolean isolated) {
-        return jdbc.queryForObject("""
-            INSERT INTO index_generations(repository_id,commit_sha,generation,repository_revision,isolated_snapshot)
-            SELECT ?,?,coalesce(max(generation),0)+1,?,? FROM index_generations WHERE repository_id=?
-            RETURNING id
-            """,UUID.class,repository,commit,revision,isolated,repository);
-    }
-
     private boolean matchesScip(UUID generation,ScipArtifact scip) {
         return scip==null||Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT scip_fingerprint=? FROM index_generations WHERE id=?",Boolean.class,scip.fingerprint(),generation));
+    }
+
+    private void writeGenerationManifest(UUID generation,EmbeddingSpace embeddingSpace,ScipArtifact scip,
+                                         String scipDeps,String dependencyFingerprint) throws Exception {
+        var manifest=new java.util.LinkedHashMap<String,Object>();
+        manifest.put("schemaVersion",1);
+        manifest.put("generatorVersion",ContractModels.GENERATOR_VERSION);
+        manifest.put("embeddingFingerprint",embeddingSpace.fingerprint());
+        manifest.put("embeddingMetadata",embeddingSpace.metadata());
+        manifest.put("dependencyFingerprint",dependencyFingerprint);
+        if(scip!=null) {
+            manifest.put("scipFingerprint",scip.fingerprint());
+            manifest.put("scipDependencyFingerprint",scipDeps);
+            manifest.put("scipToolVersion",ScipArtifact.TOOL_VERSION);
+        }
+        manifest.put("graphifyEnabled",props.graphify().enabled());
+        jdbc.update("UPDATE index_generations SET generation_manifest=?::jsonb WHERE id=?",
+                objectMapper.writeValueAsString(manifest),generation);
     }
 
     private void recordPullMergeBase(RepositoryRecord repo,long revision,Job job,Path root,
@@ -385,7 +439,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
         String mergeBase=bases.getFirst();
         transactions.executeWithoutResult(status -> {
             lease.fenceTransaction();
-            requireConfiguration(repo.id(),revision);
+            publication.requireConfiguration(repo.id(),revision);
             int changed=jdbc.update("""
                 UPDATE snapshot_pull_requests SET merge_base=? WHERE repository_id=? AND repository_revision=?
                   AND pull_number=? AND state='OPEN' AND base_commit=? AND head_commit=? AND merge_base IS NULL
@@ -404,35 +458,10 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             """,repository,revision,ref,sha);
     }
 
-    private enum Readiness { TEXT, SYMBOLS, CONTRACTS, EMBEDDINGS }
-
-    private void publishReadiness(UUID repository,long revision,UUID generation,
-                                  RepositoryIndexLeaseManager.Lease lease,Readiness capability) {
-        transactions.executeWithoutResult(status -> {
-            lease.fenceTransaction();
-            requireConfiguration(repository,revision);
-            markReadiness(generation,capability);
-        });
-    }
-
-    private void markReadiness(UUID generation,Readiness capability) {
-        String column=capability.name().toLowerCase(java.util.Locale.ROOT)+"_ready";
-        if(jdbc.update("UPDATE index_generations SET "+column+"=true WHERE id=?",generation)!=1)
-            throw new IllegalStateException("generation disappeared before readiness publication");
-        jdbc.update("""
-            INSERT INTO generation_readiness_events(generation_id,capability) VALUES(?,?)
-            ON CONFLICT DO NOTHING
-            """,generation,capability.name());
-    }
-
     void recordActualCommit(UUID jobId,int attempt,String commit) {
         if(commit==null||!commit.matches("[0-9a-fA-F]{40}"))throw new IllegalArgumentException("invalid resolved indexing commit");
         int changed=jdbc.update("UPDATE index_jobs SET commit_sha=?,updated_at=now() WHERE id=? AND state='RUNNING' AND attempt=?",commit,jobId,attempt);
         if(changed!=1)throw new IllegalStateException("index job attempt ownership changed before commit capture");
-    }
-    private void requireConfiguration(UUID repository,long revision) {
-        var current=jdbc.query("SELECT configuration_revision FROM repositories WHERE id=? AND enabled FOR SHARE",(rs,n)->rs.getLong(1),repository);
-        if(current.isEmpty()||current.getFirst()!=revision)throw new IllegalStateException("repository configuration changed before publication");
     }
     void markSucceeded(UUID jobId,int attempt,UUID generation) {
         java.util.Objects.requireNonNull(generation,"successful indexing requires an exact generation");
@@ -457,86 +486,6 @@ WHERE job.id=? AND job.state='RUNNING' AND job.attempt=? AND EXISTS(
         if(changed==1&&attempt>=3) metrics.indexFailed();
     }
     @PreDestroy public void stopWorkers(){workers.shutdownNow();}
-    private void copyUnchangedFiles(UUID previous,UUID next) {
-        jdbc.update("""
-INSERT INTO code_nodes(generation_id,node_type,symbol,qualified_name,file_path,start_line,end_line,language,metadata)
-          SELECT ?,old.node_type,old.symbol,old.qualified_name,old.file_path,old.start_line,old.end_line,old.language,old.metadata
-          FROM code_nodes old JOIN generation_files prev_file ON prev_file.generation_id=old.generation_id AND prev_file.file_path=old.file_path
-          WHERE old.generation_id=? AND NOT jsonb_exists(old.metadata,'id') AND EXISTS(SELECT 1 FROM generation_files nf WHERE nf.generation_id=? AND nf.file_path=old.file_path AND nf.blob_sha=prev_file.blob_sha)""",next,previous,next);
-        jdbc.update("""
-INSERT INTO code_chunks(generation_id,file_path,symbol,start_line,end_line,content_hash,embedding,content)
-          SELECT ?,old.file_path,old.symbol,old.start_line,old.end_line,old.content_hash,old.embedding,old.content FROM code_chunks old
-          JOIN generation_files prev_file ON prev_file.generation_id=old.generation_id AND prev_file.file_path=old.file_path
-          JOIN generation_files nf ON nf.generation_id=? AND nf.file_path=old.file_path AND nf.blob_sha=prev_file.blob_sha WHERE old.generation_id=?""",next,next,previous);
-        jdbc.update("""
-INSERT INTO code_edges(generation_id,source_node,target_node,edge_type,evidence,confidence)
-          SELECT ?,ns.id,nt.id,e.edge_type,e.evidence,e.confidence FROM code_edges e
-          JOIN code_nodes os ON os.id=e.source_node JOIN code_nodes ot ON ot.id=e.target_node
-          JOIN code_nodes ns ON ns.generation_id=? AND ns.file_path=os.file_path AND ns.qualified_name=os.qualified_name AND ns.start_line=os.start_line
-          JOIN code_nodes nt ON nt.generation_id=? AND nt.file_path=ot.file_path AND nt.qualified_name=ot.qualified_name AND nt.start_line=ot.start_line
-          WHERE e.generation_id=? AND NOT jsonb_exists(os.metadata,'id') AND NOT jsonb_exists(ot.metadata,'id') ON CONFLICT DO NOTHING""",next,next,next,previous);
-    }
-    private void indexFile(RepositoryRecord repo,UUID gen,GitRepositoryManager.SourceFile file,UUID previous,EmbeddingSpace space) throws Exception {
-        String ext=file.path().contains(".")?file.path().substring(file.path().lastIndexOf('.')+1):"";
-        List<Symbol> symbols=new ArrayList<>();
-        if(ext.equals("java")) try {
-            var cu=StaticJavaParser.parse(file.content());
-            var sourceText=new JavaSourceText(file.content());
-            for(var c:cu.findAll(ClassOrInterfaceDeclaration.class)) {
-                var text=sourceText.classHeader(c);
-                symbols.add(new Symbol("CLASS",c.getNameAsString(),c.getFullyQualifiedName().orElse(c.getNameAsString()),line(c.getBegin()),line(c.getEnd()),text.text(),text.firstLine(),null,text.startOffset(),text.endOffset()));
-            }
-            for(var m:cu.findAll(MethodDeclaration.class)) {
-                var text=sourceText.definition(m);
-                symbols.add(new Symbol("METHOD",m.getNameAsString(),m.getSignature().asString(),line(m.getBegin()),line(m.getEnd()),text.text(),text.firstLine(),JavaSourceText.ownerOf(m),text.startOffset(),text.endOffset()));
-            }
-            for(var c:cu.findAll(com.github.javaparser.ast.body.ConstructorDeclaration.class)) {
-                var text=sourceText.definition(c);
-                symbols.add(new Symbol("CONSTRUCTOR",c.getNameAsString(),c.getSignature().asString(),line(c.getBegin()),line(c.getEnd()),text.text(),text.firstLine(),JavaSourceText.ownerOf(c),text.startOffset(),text.endOffset()));
-            }
-        } catch(RuntimeException ignored) { symbols.clear(); /* malformed source falls back to a source-file chunk */ }
-        if(!ext.equals("java"))for(var declaration:StructuralSourceChunks.parse(ext,file.content(),file.path())) {
-            var source=declaration.source();
-            symbols.add(new Symbol(declaration.kind(),declaration.name(),declaration.signature(),source.firstLine(),source.lastLine(),
-                    source.text(),source.firstLine(),declaration.owner(),source.startOffset(),source.endOffset()));
-        }
-        if(symbols.isEmpty()) symbols.add(new Symbol("FILE",file.path(),file.path(),1,Math.max(1,(int)file.content().lines().count()),file.content()));
-        for(Symbol symbol:symbols) {
-            long node=jdbc.queryForObject("INSERT INTO code_nodes(generation_id,node_type,symbol,qualified_name,file_path,start_line,end_line,language,metadata) VALUES(?,?,?,?,?,?,?,?,jsonb_build_object('blobSha',?)) RETURNING id",Long.class,gen,symbol.type,symbol.name,symbol.qualified,file.path(),symbol.start,symbol.end,ext,file.blobSha());
-        }
-        // Graph declarations stay independent; only the retrieval/embedding plan is merged.
-        var chunkSymbols=new ArrayList<>(symbols.stream().filter(s->s.owner==null).toList());
-        var declarations=symbols.stream().filter(s->s.owner!=null).map(s->new TinyChunkGroups.Definition(s.type,s.qualified,s.owner,
-                new JavaSourceText.Slice(s.text,s.textStart,s.textStart+(int)s.text.lines().count()-1,s.offsetStart,s.offsetEnd))).toList();
-        for(var group:TinyChunkGroups.merge(file.content(),declarations,props.maxChunkChars())) {
-            var first=group.members().getFirst();var text=group.source();
-            chunkSymbols.add(new Symbol(group.members().size()==1?first.kind():"METHODS",group.signatures(),group.signatures(),
-                    text.firstLine(),text.lastLine(),text.text(),text.firstLine(),first.owner(),text.startOffset(),text.endOffset()));
-        }
-        for(Symbol symbol:chunkSymbols) {
-            var chunks=symbol.type.equals("FILE")
-                    ?DocumentChunks.split(file.path(),symbol.text,symbol.textStart,props.maxChunkChars()).stream()
-                            .map(piece->new Chunk(piece.text(),piece.firstLine(),piece.lastLine())).toList()
-                    :split(symbol.text,symbol.textStart,props.maxChunkChars());
-            String header="repo: "+repo.key()+" | file: "+file.path()+"\n"+(symbol.owner==null?"":"class: "+symbol.owner+"\n")+symbol.type.toLowerCase()+": "+symbol.qualified+"\n---\n";
-            chunks=chunks.stream().flatMap(part->EmbeddingInputChunks.split(part.text,part.start,part.end,header,space.contextTokens()).stream())
-                    .map(part->new Chunk(part.text(),part.firstLine(),part.lastLine())).toList();
-            for(Chunk part:chunks) {
-                String chunk=header+part.text;
-                String hash=sha256(chunk);
-                if(previous!=null&&jdbc.update("""
-INSERT INTO code_chunks(generation_id,file_path,symbol,start_line,end_line,content_hash,embedding,content)
-SELECT ?,?,?,?,?,?,old.embedding,? FROM code_chunks old JOIN index_generations g ON g.id=old.generation_id
-WHERE old.generation_id=? AND g.repository_id=? AND g.embedding_fingerprint=? AND old.file_path=?
-  AND old.content_hash=? AND old.content=? AND old.embedding IS NOT NULL
-ON CONFLICT DO NOTHING
-""",gen,file.path(),symbol.qualified,part.start,part.end,hash,chunk,previous,repo.id(),space.fingerprint(),file.path(),hash,chunk)==1)continue;
-                float[] vector=embeddings.embed(chunk);
-                if(vector.length!=props.embeddingDimensions())throw new IllegalStateException("embedding dimension mismatch: expected "+props.embeddingDimensions()+" got "+vector.length);
-                jdbc.update("INSERT INTO code_chunks(generation_id,file_path,symbol,start_line,end_line,content_hash,embedding,content) VALUES(?,?,?,?,?,?,?::vector,?) ON CONFLICT DO NOTHING",gen,file.path(),symbol.qualified,part.start,part.end,hash,vectorLiteral(vector),chunk);
-            }
-        }
-    }
 
     /** Resolve against source roots and Maven descriptors materialized from this immutable Git
      * commit. External artifacts are deliberately absent until the repository's Maven classpath
@@ -803,13 +752,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?) RETURNING id
         };
     }
     private static String contentHash(String key, String hash) { return hash == null || hash.isBlank() ? sha256(key) : hash; }
-    private static int line(Optional<com.github.javaparser.Position> p){return p.map(x->x.line).orElse(1);}
-    private static List<Chunk> split(String text,int startLine,int maxChars){
-        return BoundedTextChunks.split(text,startLine,maxChars).stream()
-                .map(piece->new Chunk(piece.text(),piece.firstLine(),piece.lastLine())).toList();
-    }
     private static String sha256(String s) { try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8))); } catch(Exception e) { throw new IllegalStateException(e); } }
-    private static String vectorLiteral(float[] v){return "["+String.join(",",java.util.stream.IntStream.range(0,v.length).mapToObj(i->Float.toString(v[i])).toList())+"]";}
     static String sqlDiagnosticChain(Throwable failure) {
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         List<String> details = new ArrayList<>();
@@ -854,8 +797,4 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?) RETURNING id
     private static String truncate(String s){if(s==null)return "indexing failed";return s.substring(0,Math.min(s.length(),1500));}
     private record Job(UUID repositoryId,String sha,int attempt,boolean isolatedSnapshot,String ref,Long pull){}
     private record RepositorySnapshot(RepositoryRecord repository,long revision){}
-    private record Symbol(String type,String name,String qualified,int start,int end,String text,int textStart,String owner,int offsetStart,int offsetEnd){
-        private Symbol(String type,String name,String qualified,int start,int end,String text){this(type,name,qualified,start,end,text,start,null,-1,-1);}
-    }
-    private record Chunk(String text,int start,int end){}
 }

@@ -179,9 +179,37 @@ public final class ConsumerContractIndexRefresher {
                              JOIN repositories pr ON pr.id=pa.repository_id AND pr.enabled
                              JOIN repositories cr ON cr.id=ca.repository_id AND cr.enabled
                              WHERE pa.repository_id=pg.repository_id AND ca.repository_id=cg.repository_id)
-                  AND (p.canonical_key=c.canonical_key OR (p.contract_type='REST'
-                    AND split_part(p.canonical_key,':',3)=split_part(c.canonical_key,':',3)
-                    AND (split_part(c.canonical_key,':',2)='*' OR split_part(p.canonical_key,':',2)='*' OR split_part(p.canonical_key,':',2)=split_part(c.canonical_key,':',2))))
+                  AND (
+                    p.canonical_key=c.canonical_key
+                    OR (p.contract_type='REST' AND c.contract_type='REST' AND (
+                      -- New identity: rest:<service>:<METHOD>:<path>
+                      -- Named services must match. Unresolved consumer '_' may match any resolved provider
+                      -- (ambiguity demotion handles multiple providers). Distinct named services never join.
+                      (p.canonical_key ~ '^rest:[^:]+:[A-Z*]+:/' AND c.canonical_key ~ '^rest:[^:]+:[A-Z*]+:/'
+                        AND split_part(p.canonical_key,':',2)<>'_'
+                        AND (split_part(p.canonical_key,':',2)=split_part(c.canonical_key,':',2)
+                          OR split_part(c.canonical_key,':',2)='_')
+                        AND split_part(p.canonical_key,':',3)=split_part(c.canonical_key,':',3)
+                        AND substr(p.canonical_key, length(split_part(p.canonical_key,':',1))+length(split_part(p.canonical_key,':',2))+length(split_part(p.canonical_key,':',3))+4)
+                          = substr(c.canonical_key, length(split_part(c.canonical_key,':',1))+length(split_part(c.canonical_key,':',2))+length(split_part(c.canonical_key,':',3))+4))
+                      -- Legacy identity: rest:<METHOD>:<path>
+                      OR (p.canonical_key ~ '^rest:[A-Z*]+:/' AND c.canonical_key ~ '^rest:[A-Z*]+:/'
+                        AND split_part(p.canonical_key,':',2)=split_part(c.canonical_key,':',2)
+                        AND substr(p.canonical_key, length(split_part(p.canonical_key,':',1))+length(split_part(p.canonical_key,':',2))+3)
+                          = substr(c.canonical_key, length(split_part(c.canonical_key,':',1))+length(split_part(c.canonical_key,':',2))+3))
+                    ))
+                    OR (p.contract_type='KAFKA' AND c.contract_type='KAFKA' AND (
+                      -- New: kafka:<env>:<topic> — named envs must match; unresolved consumer '_' may match
+                      (p.canonical_key ~ '^kafka:[^:]+:.+' AND c.canonical_key ~ '^kafka:[^:]+:.+'
+                        AND split_part(p.canonical_key,':',2)<>'_'
+                        AND (split_part(p.canonical_key,':',2)=split_part(c.canonical_key,':',2)
+                          OR split_part(c.canonical_key,':',2)='_')
+                        AND split_part(p.canonical_key,':',3)=split_part(c.canonical_key,':',3))
+                      -- Legacy: kafka:<topic>
+                      OR (p.canonical_key ~ '^kafka:[^:]+$' AND c.canonical_key ~ '^kafka:[^:]+$'
+                        AND p.canonical_key=c.canonical_key)
+                    ))
+                  )
                   AND ((p.generation_id=? AND cg.published) OR (c.generation_id=? AND pg.published))
                 ON CONFLICT(provider_contract,consumer_contract) DO UPDATE SET confidence=excluded.confidence,evidence=excluded.evidence
                 """, generation, generation);

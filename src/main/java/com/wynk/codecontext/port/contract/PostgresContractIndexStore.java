@@ -127,14 +127,38 @@ ORDER BY g.generation DESC LIMIT 1
             case ENUM -> { int dot=value.lastIndexOf('.'); yield ContractIdentity.ofEnum(dot<0?null:value.substring(0,dot),dot<0?value:value.substring(dot+1)); }
             case GRPC -> { String pkg=String.valueOf(metadata.getOrDefault("protoPackage","")); String service=String.valueOf(metadata.getOrDefault("service","")); String operation=value.substring(value.lastIndexOf('/')+1); if(service.contains(".")){int dot=service.lastIndexOf('.'); if(pkg.isBlank())pkg=service.substring(0,dot); service=service.substring(dot+1);} if(service.isBlank()){int slash=value.lastIndexOf('/'),dot=slash<0?-1:value.lastIndexOf('.',slash); service=dot<0?(slash<0?value:value.substring(0,slash)):value.substring(dot+1,slash);if(pkg.isBlank()&&dot>0)pkg=value.substring(0,dot);} yield ContractIdentity.ofGrpc(pkg,service,operation); }
             case MAVEN -> { int colon=value.indexOf(':'); yield ContractIdentity.ofMaven(colon<0?"":value.substring(0,colon),colon<0?value:value.substring(colon+1),contractVersion); }
-            case KAFKA -> ContractIdentity.ofKafka(value);
-            case REST -> { int colon=value.indexOf(':'); yield ContractIdentity.ofRest(colon<0?"*":value.substring(0,colon),colon<0?value:value.substring(colon+1)); }
+            case KAFKA -> {
+                // New: kafka:<env>:<topic>  Legacy: kafka:<topic>
+                String[] parts = value.split(":", 2);
+                if (parts.length == 2 && !parts[0].isBlank()) {
+                    yield ContractIdentity.ofKafka(parts[1], "_".equals(parts[0]) ? null : parts[0]);
+                }
+                yield ContractIdentity.ofKafka(value);
+            }
+            case REST -> {
+                // New: rest:<service>:<METHOD>:<path>  Legacy: rest:<METHOD>:<path>
+                String[] parts = value.split(":", 3);
+                if (parts.length == 3 && looksLikeHttpMethod(parts[1])) {
+                    yield ContractIdentity.ofRest(parts[1], parts[2], "_".equals(parts[0]) ? null : parts[0]);
+                }
+                int colon = value.indexOf(':');
+                yield ContractIdentity.ofRest(colon < 0 ? "*" : value.substring(0, colon),
+                        colon < 0 ? value : value.substring(colon + 1));
+            }
             case CONFIG -> ContractIdentity.ofConfig(value);
             case CACHE -> ContractIdentity.ofCache(value);
             case DATABASE -> ContractIdentity.ofDatabase(value);
             case STRING_FORMAT -> ContractIdentity.ofStringFormat(value);
         };
     }
+    private static boolean looksLikeHttpMethod(String part) {
+        if (part == null || part.isBlank()) return false;
+        return switch (part.toUpperCase(java.util.Locale.ROOT)) {
+            case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "*" -> true;
+            default -> false;
+        };
+    }
+
     private <T> T parseMap(String json, TypeReference<T> type) {
         try { return mapper.readValue(json, type); } catch(Exception e) { throw new IllegalStateException("invalid persisted contract index JSON",e); }
     }

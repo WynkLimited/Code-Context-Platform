@@ -102,16 +102,20 @@ class ContractIdentityTest {
 
     @Test
     void restIdentityNormalizesMethodCaseAndPath() {
-        assertEquals("rest:GET:/campaign/{id}",
+        assertEquals("rest:_:GET:/campaign/{id}",
                 ContractIdentity.ofRest("get", "campaign/{id}/").canonicalKey());
-        assertEquals("rest:POST:/campaign",
+        assertEquals("rest:_:POST:/campaign",
                 ContractIdentity.ofRest("PoSt", "/campaign").canonicalKey());
-        assertEquals("rest:GET:/", ContractIdentity.ofRest("GET", "  ").canonicalKey());
+        assertEquals("rest:_:GET:/", ContractIdentity.ofRest("GET", "  ").canonicalKey());
+        assertEquals("rest:billing:GET:/campaign/{id}",
+                ContractIdentity.ofRest("get", "campaign/{id}/", "Billing").canonicalKey());
     }
 
     @Test
     void kafkaIdentityUsesTopicName() {
-        assertEquals("kafka:campaign-events", ContractIdentity.ofKafka("campaign-events").canonicalKey());
+        assertEquals("kafka:_:campaign-events", ContractIdentity.ofKafka("campaign-events").canonicalKey());
+        assertEquals("kafka:prod:campaign-events",
+                ContractIdentity.ofKafka("campaign-events", "prod").canonicalKey());
     }
 
     @Test

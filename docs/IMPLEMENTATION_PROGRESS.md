@@ -1,3 +1,51 @@
+# Development progress
+
+## Phase 1–2 gap closure — December 3, 2026 (evening continuation)
+
+**Production decision: still NO-GO.** Phase 1–2 executable gaps implemented locally; phases are **not** marked complete while PostgreSQL/Zoekt acceptance and hosted CI remain outstanding.
+
+| Record | Current evidence |
+| --- | --- |
+| Branch | `codex/production-context-evolution` (uncommitted continuation atop `6d06f09`) |
+| Completed this session | **T1.2** `FileChunkIndexer` wired (duplicate index/copy removed). **T1.3** `ToolResponses`/`ToolDeadline` across canonical MCP tools. **T1.4** Zoekt wall **300 ms**, client read **400 ms**, per-tool `SET LOCAL statement_timeout` 250 ms. **T1.5** coalesce key uses real build intent (`:index`/rebuild/scip-late/…). **T2.1** `ScipSymbolRoles` + occurrence `roleNames`/`provenance`. **T2.2** Maven classpath SCIP producer fingerprints (host `mvn dependency:*` → isolated runner). **T2.3** `IndexRebuildScheduler` on stale `generation_manifest`. **T2.4** PR overlay uses `PublishedFileDelta` (RENAMED + merge-base stale exclusion). **T2.5** REST `rest:<service>:<METHOD>:<path>` + Kafka `kafka:<env>:<topic>` with unresolved `_`, identity round-trip, link rules that prevent distinct services from joining. |
+| Major code | `IndexingService`, `FileChunkIndexer`, `IndexRebuildScheduler`, `ToolResponses`, `ToolDeadline`, `CodeContextTools`, `SymbolQueries`, `ScipSymbolRoles`, `RestContractExtractor` 1.5.0, `KafkaContractExtractor` 1.2.0, `PostgresContractIndexStore`, `ConsumerContractIndexRefresher`, `MavenConsumerBridge`, `scip-outbox-producer.sh`, Zoekt 300 ms |
+| Tests | Full unit/regression excluding `*IT`: **395 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1). Extended `SharedLibraryImpactPostgresIT` (intent coalesce + rebuild + REST distinct-service + MCP envelope/PR overlay assertions) — **not executed** locally. |
+| Remaining blockers | Local Docker daemon unavailable; `gh` token invalid for workflow_dispatch. Hosted `-Ppostgres-integration verify` required for CCP-01/02/04/06/08 acceptance. CCP-09/10 still out of scope. |
+| Exact next action | Authenticate `gh`, commit+push this working tree, `workflow_dispatch` the postgres-integration workflow on the exact SHA; confirm SharedLibraryImpactPostgresIT + SCIP producer E2E green before any phase-complete claim. |
+
+## Phase 1–2 implementation checkpoint — December 3, 2026 (afternoon)
+
+**Production decision: still NO-GO.** Phase 1 code landed with unit verification. PostgreSQL/Zoekt integration gates and staging evidence remain open.
+
+| Record | Current evidence |
+| --- | --- |
+| Branch | `codex/production-context-evolution` |
+| Completed this session | **T1.1–T1.6** implemented; **T2.1** enclosing-method lookup + typed evidence path; **T2.2** SCIP `markIngested` after fenced publication; **T2.3** `generation_manifest` (V30); **T2.4** PR symbol change classification; **T2.5** Feign/REST client `targetService` metadata (canonical REST key unchanged). |
+| Major code | `RepositoryStore`, `IndexingService`, `GenerationPublication`, `GenerationRetentionService`, `ZoektSearchService`, `query/{Symbol,Graph,Search}Queries`, `CodeContextTools`, `RestContractExtractor`, V29 trigram + V30 manifest, Hikari pool/timeouts, `docs/MCP_TOOL_DEPRECATION.md` |
+| Tests | Focused Phase 1 suite **18/18**. Full unit/regression excluding `*IT` **394 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1). PostgreSQL ITs **not run** (no Docker daemon in this environment). |
+| Remaining blockers | Hosted CI with PG17/Zoekt for CCP-01/02/04/06 acceptance; real Maven/Gradle SCIP producer; mixed-graph hops (CCP-09); runtime edge reconciliation (CCP-10); REST canonical key still lacks target service; embedding-optional core path not fully gated. |
+| Exact next action | Run `-Ppostgres-integration verify` in CI/Docker; extend `SharedLibraryImpactPostgresIT` for early text + retained prior SHA; then CCP-09. |
+
+## Current assessment checkpoint — December 3, 2026
+
+**Production decision: NO-GO.** Feature-branch fixture use remains conditional. [Production readiness assessment](PRODUCTION_ACCEPTANCE_REPORT.md) · [PRD coverage](PRD_COVERAGE_MATRIX.md) · [Development backlog](DEVELOPMENT_BACKLOG.md) · [Implementation sequence](IMPLEMENTATION_PLAN.md) · [Acceptance checklist](RELEASE_CHECKLIST.md)
+
+| Record | Current evidence |
+| --- | --- |
+| Branch and start state | `codex/production-context-evolution` at `6d06f09ab012a21b738d539cd9e02ee39470a46d`. Working tree clean at entry, tracking the same local origin ref. |
+| Completed in this session | Read the pasted instructions and the HLD separately. Mapped 94 visible requirements, traced the current implementation and test evidence, and produced the backlog, gates and release decision. |
+| Changes | Documentation only. No application, tests, config, deployment or Git history changes. Assessment artifacts are in the working tree. No workflow dispatched and no deployment applied. |
+| Java 21 local | Offline `mvn --batch-mode --no-transfer-progress test` with the cached Java 21 and pinned Kotlin compiler, **389 pass, 0 fail/error/skip**. The first sandboxed attempt reached 389 tests and had 19 infrastructure errors (17 Mockito attachment, two loopback). The identical offline suite passed with approved local process permissions. Logs `target/assessment-unit.log` and `target/assessment-unit-unrestricted.log`. |
+| Scripts and static verification | `python3 -B -m unittest discover -s scripts/tests -v`, **6 pass**. `docker compose config --quiet` passed. Local Kustomize rendered 18 resources, and cross-resource validation found the referenced SCIP inbox PVC absent from checked-in resources. Probe dry run and PITR verifier help passed. Checked 94 unique requirement IDs, every unresolved row’s backlog links, all 25 task records, document links and whitespace. |
+| Hosted acceptance | Read workflow metadata and 96 reports under `target/assessment-ci-099`. `0993498bd37a6d295a11ed17102e2bcbde9af73f` has **408 Java passes** (389 unit + 19 integration), zero failures/errors/skips. SCIP producer, script regressions and populated logical restore passed. The two files changed after that SHA are both documentation. Earlier `305398a` artifact corroborated service coverage. |
+| Outstanding | 25 backlog tasks. P0 **CCP-01, 03, 09, 14, 17, 20, 24**. Existing focused SCIP work remains accepted within its fixture scope. Source-level gaps include default text readiness/revision retention, completeness labels, mixed graph traversal and deployment wiring. |
+| External evidence still needed | Approved pilot sources and historical benchmark inputs, build scope, actual GitHub/IdP/registry/OTel, non-production Kubernetes, supported upgrade baselines, whole-environment recovery, capacity and client sign-off. Local Docker daemon was inaccessible in the restricted context. No production-like services contacted in this assessment. |
+| Exact next action | Start **CCP-01** with a real Git/PostgreSQL/Zoekt acceptance test for a signed default-branch push followed by delayed analysis and retrieval of the previous default SHA. Confirm lease/config fences and the retention cutoff before changing publication. Start CCP-17 packaging/isolation and CCP-25 pilot decisions independently. |
+
+Hosted logs and test reports are reproducible from the archived run. The `target/` paths above are local ignored evidence. [Hosted CI 46937467066](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46937467066)
+
+## Historical implementation checkpoints
+
 ## Final verification gaps — 2026-12-02 (night)
 
 Closing the four remaining technical verification gaps on `codex/production-context-evolution` after CONDITIONAL GO. No architecture restart; MultiRepo agent untouched.

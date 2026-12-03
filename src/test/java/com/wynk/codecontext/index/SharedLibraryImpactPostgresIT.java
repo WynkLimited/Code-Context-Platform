@@ -480,19 +480,19 @@ class SharedLibraryImpactPostgresIT {
         assertTrue(callerResolver.resolve(TEAM, List.of(rootImpact),
                 Map.of(snapshotKey, UUID.randomUUID())).chains().isEmpty(), "caller graph must enforce the captured generation");
         JsonNode contractCandidates=payload.path("impactCandidates");
-        assertTrue(contractCandidates.toString().contains("rest:GET:/orders/{id}"),"HTTP removal must reach the authenticated MCP impact response: "+contractCandidates);
+        assertTrue(contractCandidates.toString().contains("GET:/orders/{id}"),"HTTP removal must reach the authenticated MCP impact response: "+contractCandidates);
         // Impact candidates serialize RepoRef as nested owner/name (Fixture casing), not lowercase "fixture/..." keys.
         assertTrue(contractCandidates.toString().contains("\"name\":\"consumer-service-a\"")
-                        && contractCandidates.toString().contains("rest:GET:/orders/{id}"),
+                        && contractCandidates.toString().contains("GET:/orders/{id}"),
                 "REST consumer evidence must identify Consumer A: "+contractCandidates);
-        assertTrue(contractCandidates.toString().contains("kafka:order-events"),"Kafka topic removal must reach the authenticated MCP impact response: "+contractCandidates);
+        assertTrue(contractCandidates.toString().contains("order-events"),"Kafka topic removal must reach the authenticated MCP impact response: "+contractCandidates);
         assertTrue(contractCandidates.toString().contains("\"name\":\"consumer-service-b\"")
-                        && contractCandidates.toString().contains("kafka:order-events"),
+                        && contractCandidates.toString().contains("order-events"),
                 "Kafka consumer evidence must identify Consumer B: "+contractCandidates);
         JsonNode changes = payload.path("changes");
-        assertTrue(changes.toString().contains("rest:GET:/catalog/{id}"),
+        assertTrue(changes.toString().contains("GET:/catalog/{id}"),
                 "OpenAPI nested $ref schema evolution must appear in MCP changes: " + changes);
-        assertTrue(changes.toString().contains("kafka:inventory-events"),
+        assertTrue(changes.toString().contains("inventory-events"),
                 "Avro fields{} evolution must appear in MCP changes: " + changes);
         assertTrue(changes.toString().contains("BREAKING") || changes.toString().contains("breaking")
                         || changes.toString().contains("ENDPOINT_SIGNATURE_CHANGED")
@@ -501,7 +501,7 @@ class SharedLibraryImpactPostgresIT {
 
         for (String detail : List.of("parameter 'query:state'", "response field 'state'")) {
             var enumChanges = java.util.stream.StreamSupport.stream(changes.spliterator(), false)
-                    .filter(change -> "rest:GET:/catalog/{id}".equals(change.path("identity").path("canonicalKey").asText()))
+                    .filter(change -> change.path("identity").path("canonicalKey").asText().contains("GET:/catalog/{id}"))
                     .filter(change -> change.path("detail").asText().contains(detail)).toList();
             assertEquals(1, enumChanges.size(), "enum evolution must reach real HTTP MCP: " + changes);
             assertEquals("BREAKING", enumChanges.getFirst().path("compatibility").asText());
@@ -756,6 +756,43 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
     }
 
     @Test
+    void coalescesByBuildIntentAndKeepsForceRebuildDistinct() throws Exception {
+        Path source = ROOT.resolve("git-sources/intent-coalesce-service");
+        createGitRepository(source, Map.of(
+                "pom.xml", pom("1.0", null),
+                "src/main/java/app/Marker.java",
+                "package app; class Marker { String value() { return \"intent-coalesce\"; } }\n"));
+        onboard("intent-coalesce-service", source, "SERVICE");
+        String sha;
+        try (Git git = Git.open(source.toFile())) { sha = git.getRepository().resolve("HEAD").name(); }
+        UUID first = indexing.enqueue("Fixture", "intent-coalesce-service", sha, "webhook:"+UUID.randomUUID());
+        UUID second = indexing.enqueue("Fixture", "intent-coalesce-service", sha, "scheduled-head:"+UUID.randomUUID());
+        assertEquals(first, second, "identical repository+commit+index intent must coalesce across deliveries");
+        UUID rebuild = indexing.enqueue("Fixture", "intent-coalesce-service", sha,
+                "force:rebuild:"+UUID.randomUUID()+":"+com.wynk.codecontext.port.contract.ContractModels.GENERATOR_VERSION);
+        assertNotEquals(first, rebuild, "force rebuild intent must not coalesce into the default index job");
+        String indexKey = jdbc.queryForObject("SELECT idempotency_key FROM index_jobs WHERE id=?", String.class, first);
+        String rebuildKey = jdbc.queryForObject("SELECT idempotency_key FROM index_jobs WHERE id=?", String.class, rebuild);
+        assertTrue(indexKey != null && indexKey.endsWith(":index"), indexKey);
+        assertTrue(rebuildKey != null && rebuildKey.startsWith("force:rebuild:"), rebuildKey);
+        indexing.poll();
+        awaitSucceeded(first, "intent-coalesce-service");
+        UUID generation = repositories.currentGeneration(repositories.id("Fixture", "intent-coalesce-service")).orElseThrow();
+        assertTrue(Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT text_ready AND generation_manifest ? 'generatorVersion' FROM index_generations WHERE id=?",
+                Boolean.class, generation)));
+        // Corrupt manifest generator version then ask the scheduler to enqueue a safe rebuild.
+        jdbc.update("UPDATE index_generations SET generation_manifest = jsonb_set(generation_manifest,'{generatorVersion}','\"0.0.0-stale\"') WHERE id=?",
+                generation);
+        new IndexRebuildScheduler(jdbc, indexing).enqueueStaleManifestRebuilds();
+        Integer queuedRebuilds = jdbc.queryForObject("""
+                SELECT count(*) FROM index_jobs
+                WHERE repository_id=? AND idempotency_key LIKE 'force:rebuild:%' AND state IN ('QUEUED','RUNNING','SUCCEEDED')
+                """, Integer.class, repositories.id("Fixture", "intent-coalesce-service"));
+        assertTrue(queuedRebuilds != null && queuedRebuilds >= 1, "stale generation_manifest must enqueue a force rebuild");
+    }
+
+    @Test
     void demotesAmbiguousRestProvidersAndResolvesWhenOneProviderRemains() throws Exception {
         Path providerA = ROOT.resolve("git-sources/orders-api-a");
         Path providerB = ROOT.resolve("git-sources/orders-api-b");
@@ -782,12 +819,21 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         UUID consumerGeneration = repositories.currentGeneration(repositories.id("Fixture", "orders-client")).orElseThrow();
         contractRefresher.refreshGeneration(consumerGeneration);
 
+        Integer distinctProviderKeys = jdbc.queryForObject("""
+                SELECT count(DISTINCT c.canonical_key) FROM contracts c
+                JOIN index_generations g ON g.id=c.generation_id AND g.published
+                JOIN repositories r ON r.id=g.repository_id AND r.name IN ('orders-api-a','orders-api-b')
+                WHERE c.contract_type='REST' AND c.role='EXPORT' AND c.canonical_key LIKE 'rest:%:GET:/orders/{id}'
+                """, Integer.class);
+        assertEquals(2, distinctProviderKeys,
+                "identical method+path exports from different services must keep distinct REST identities");
+
         Integer ambiguousLinks = jdbc.queryForObject("""
                 SELECT count(*) FROM contract_links l
                 JOIN contracts c ON c.id=l.consumer_contract
                 JOIN index_generations cg ON cg.id=c.generation_id AND cg.published
                 JOIN repositories cr ON cr.id=cg.repository_id AND cr.name='orders-client'
-                WHERE c.canonical_key='rest:GET:/orders/{id}'
+                WHERE c.canonical_key='rest:_:GET:/orders/{id}'
                   AND l.evidence::text LIKE '%AMBIGUOUS%'
                 """, Integer.class);
         assertTrue(ambiguousLinks != null && ambiguousLinks >= 1,
@@ -802,7 +848,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
                 JOIN contracts c ON c.id=l.consumer_contract
                 JOIN index_generations cg ON cg.id=c.generation_id AND cg.published
                 JOIN repositories cr ON cr.id=cg.repository_id AND cr.name='orders-client'
-                WHERE c.canonical_key='rest:GET:/orders/{id}'
+                WHERE c.canonical_key='rest:_:GET:/orders/{id}'
                   AND l.evidence::text LIKE '%AMBIGUOUS%'
                 """, Integer.class);
         Integer remainingLinks = jdbc.queryForObject("""
@@ -813,7 +859,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
                 JOIN index_generations pg ON pg.id=p.generation_id AND pg.published
                 JOIN repositories cr ON cr.id=cg.repository_id AND cr.name='orders-client'
                 JOIN repositories pr ON pr.id=pg.repository_id AND pr.enabled AND pr.name='orders-api-a'
-                WHERE c.canonical_key='rest:GET:/orders/{id}'
+                WHERE c.canonical_key='rest:_:GET:/orders/{id}'
                 """, Integer.class);
         assertEquals(0, stillAmbiguous, "disabling the duplicate provider must clear AMBIGUOUS markers");
         assertTrue(remainingLinks != null && remainingLinks >= 1,
@@ -1191,9 +1237,16 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertTrue(scipRels>=0);
         var neighbors=structuredToolPayload(mcp.tool("neighbors",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
         assertEquals(historical,neighbors.path("commit").asText());
+        assertTrue(neighbors.has("coverage"),neighbors.toString());
+        assertTrue(neighbors.has("provenance"),neighbors.toString());
+        assertTrue(neighbors.has("resolvedRevision"),neighbors.toString());
+        assertEquals(historical,neighbors.path("resolvedRevision").path("commit").asText());
+        var symbolMeta=structuredToolPayload(mcp.tool("symbol",Map.of("repository",key,"symbol","RevisionMarker","commit",historical)));
+        assertTrue(symbolMeta.has("coverage")&&symbolMeta.has("provenance")&&symbolMeta.has("resolvedRevision"),symbolMeta.toString());
         var history=structuredToolPayload(mcp.tool("history",Map.of("repository",key,"commit",historical,"limit",1)));
         assertEquals(historical,history.path("results").path(0).path("commit").asText());
         assertFalse(history.path("truncated").asBoolean());
+        assertTrue(history.has("coverage")&&history.has("provenance"),history.toString());
         var diff=structuredToolPayload(mcp.tool("contract_diff",Map.of("repository",key,"beforeCommit",historical,"afterCommit",currentCommit)));
         assertEquals(historical,diff.path("beforeCommit").asText());
         assertEquals(currentCommit,diff.path("afterCommit").asText());
@@ -1211,6 +1264,8 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
 
         var pr=structuredToolPayload(mcp.tool("pr_context",Map.of("repository",key,"baseCommit",historical,"headCommit",currentCommit)));
         assertEquals(historical,pr.path("mergeBases").path(0).asText());
+        assertEquals("MERGE_BASE",pr.path("overlayBase").asText(),pr.toString());
+        assertTrue(pr.path("staleBaseFactsExcluded").isBoolean(),pr.toString());
         assertEquals(List.of(specPath,path),pr.path("files").valueStream().map(file->file.path("path").asText()).toList());
         pr.path("files").forEach(file->assertEquals("MODIFIED",file.path("change").asText()));
         var vector=structuredToolPayload(mcp.tool("semantic_search",Map.of("repository",key,"query","method returning a marker","limit",5,"commit",historical)));
@@ -1335,7 +1390,8 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertEquals("RUNTIME_OBSERVED_SERVICE_COMMUNICATION",observationEvidence.path("evidence_type").asText());
         assertEquals(17,observationEvidence.path("event_count").asInt());
         assertFalse(observationEvidence.has("method"));
-        assertEquals("rest:GET:/marker",observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText());
+        assertTrue(observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText().endsWith("GET:/marker"),
+                observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText());
         assertTrue(observationEvidence.path("events_per_second").asDouble()>0);
         var deniedIncident=other.tool("incident_context",incidentArgs);
         assertTrue(deniedIncident.path("result").path("isError").asBoolean()||deniedIncident.path("error").isObject());
@@ -1786,7 +1842,7 @@ FROM semantic_call_sites WHERE id=?
                 JOIN contracts p ON p.id=l.provider_contract JOIN index_generations pg ON pg.id=p.generation_id
                 JOIN contracts c ON c.id=l.consumer_contract JOIN index_generations cg ON cg.id=c.generation_id
                 WHERE pg.repository_id=? AND cg.repository_id=? AND p.contract_type='REST'
-                  AND p.role='EXPORT' AND c.role='IMPORT' AND p.canonical_key='rest:GET:/orders/{id}'
+                  AND p.role='EXPORT' AND c.role='IMPORT' AND p.canonical_key LIKE 'rest:%:GET:/orders/{id}'
                 """;
         assertEquals(1,jdbc.queryForObject(restSql,Integer.class,provider,restConsumer),"REST contract must persist as an exact provider-consumer link");
         String kafkaSql="""
@@ -1794,7 +1850,7 @@ FROM semantic_call_sites WHERE id=?
                 JOIN contracts p ON p.id=l.provider_contract JOIN index_generations pg ON pg.id=p.generation_id
                 JOIN contracts c ON c.id=l.consumer_contract JOIN index_generations cg ON cg.id=c.generation_id
                 WHERE pg.repository_id=? AND cg.repository_id=? AND p.contract_type='KAFKA'
-                  AND p.role='EXPORT' AND c.role='IMPORT' AND p.canonical_key='kafka:order-events'
+                  AND p.role='EXPORT' AND c.role='IMPORT' AND p.canonical_key LIKE 'kafka:%:order-events'
                 """;
         assertEquals(1,jdbc.queryForObject(kafkaSql,Integer.class,provider,kafkaConsumer),"Kafka contract must persist as an exact provider-consumer link");
         assertTrue(jdbc.queryForObject("SELECT min(l.confidence)>0 AND count(*)=2 FROM contract_links l JOIN contracts p ON p.id=l.provider_contract JOIN index_generations pg ON pg.id=p.generation_id WHERE pg.repository_id=? AND p.contract_type IN ('REST','KAFKA')",Boolean.class,provider));
@@ -1809,14 +1865,14 @@ FROM semantic_call_sites WHERE id=?
         assertTrue(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM contracts c JOIN index_generations g ON g.id=c.generation_id AND g.published
                   WHERE g.repository_id=? AND c.contract_type='REST' AND c.role='EXPORT'
-                    AND c.canonical_key='rest:GET:/catalog/{id}'
+                    AND c.canonical_key LIKE 'rest:%:GET:/catalog/{id}'
                     AND c.metadata->>'signature' LIKE 'restOp{%%}')
                 """, Boolean.class, provider),
                 "OpenAPI YAML nested $ref export must persist on the published provider generation");
         assertTrue(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM contracts c JOIN index_generations g ON g.id=c.generation_id AND g.published
                   WHERE g.repository_id=? AND c.contract_type='KAFKA' AND c.role='EXPORT'
-                    AND c.canonical_key='kafka:inventory-events'
+                    AND c.canonical_key LIKE 'kafka:%:inventory-events'
                     AND c.metadata->>'signature' LIKE 'fields{%%}')
                 """, Boolean.class, provider),
                 "Avro fields{} Kafka export must persist on the published provider generation");

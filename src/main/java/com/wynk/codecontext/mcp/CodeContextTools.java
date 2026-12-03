@@ -15,6 +15,9 @@ import com.wynk.codecontext.port.contract.graph.MavenConsumerBridge;
 import com.wynk.codecontext.port.contract.source.JavaCallSiteAnalyzer;
 import com.wynk.codecontext.index.ConsumerContractIndexRefresher;
 import com.wynk.codecontext.ops.PlatformMetrics;
+import com.wynk.codecontext.query.GraphQueries;
+import com.wynk.codecontext.query.SearchQueries;
+import com.wynk.codecontext.query.SymbolQueries;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import tools.jackson.databind.json.JsonMapper;
@@ -26,15 +29,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
 public class CodeContextTools {
     private final ZoektSearchService search; private final RepositoryStore repos; private final JdbcTemplate jdbc; private final EmbeddingModel embeddings; private final GitRepositoryManager git; private final CodeContextProperties props;
     private final PostgresContractIndexStore contractIndexes; private final ContractCompatibilityEngine compatibility; private final CrossRepoImpactResolver impactResolver; private final JsonMapper objectMapper; private final ConsumerContractIndexRefresher contractRefresher;
+    private final SymbolQueries symbols; private final GraphQueries graph; private final SearchQueries searches;
     @org.springframework.beans.factory.annotation.Value("${code-context.oasdiff-executable:}")
     private String oasdiffExecutable;
     @org.springframework.beans.factory.annotation.Value("${code-context.oasdiff-sha256:}")
@@ -51,8 +56,15 @@ public class CodeContextTools {
     public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher){
         this(s,r,j,e,g,p,contractIndexes,compatibility,impactResolver,objectMapper,contractRefresher,new PlatformMetrics(new SimpleMeterRegistry()));
     }
+    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics){
+        this(s,r,j,e,g,p,contractIndexes,compatibility,impactResolver,objectMapper,contractRefresher,metrics,
+                j==null?null:new SymbolQueries(j),j==null?null:new GraphQueries(j),
+                j==null||e==null||p==null||objectMapper==null?null:new SearchQueries(s,r,j,e,p,objectMapper));
+    }
     @Autowired
-    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics){search=s;repos=r;jdbc=j;embeddings=e;git=g;props=p;this.contractIndexes=contractIndexes;this.compatibility=compatibility;this.impactResolver=impactResolver;this.objectMapper=objectMapper;this.contractRefresher=contractRefresher;this.metrics=metrics;}
+    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches){
+        search=s;repos=r;jdbc=j;embeddings=e;git=g;props=p;this.contractIndexes=contractIndexes;this.compatibility=compatibility;this.impactResolver=impactResolver;this.objectMapper=objectMapper;this.contractRefresher=contractRefresher;this.metrics=metrics;this.symbols=symbols;this.graph=graph;this.searches=searches;
+    }
     private String team(){return String.valueOf(SecurityContextHolder.getContext().getAuthentication().getPrincipal());}
     private RepositoryRecord allowed(String key){String[] p=key.split("/",2);if(p.length!=2)throw new IllegalArgumentException("repository must be owner/name");return repos.find(p[0],p[1]).filter(r->repos.findAccessible(team()).stream().anyMatch(x->x.id().equals(r.id()))).orElseThrow(()->new SecurityException("repository not found or access denied"));}
 
@@ -60,15 +72,31 @@ public class CodeContextTools {
     public String search_code(String query){
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
-        try { return search.search(query); }
+        try { return normalizeSearchResponse(searches.searchAllAccessible(query)); }
         catch(RuntimeException e){ error=true; throw e; }
         finally { metrics.recordMcp(sample,error); }
     }
 
-    @Tool(description="Search a single repository at its indexed default branch or an exact indexed commit using Zoekt query syntax.")
-    public String search(String query, String repository,
-            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit) {
-        return search.search(query,repository,commit);
+    @Tool(description="Search one or more repositories at the text-ready default branch or an exact indexed commit using Zoekt query syntax.")
+    public String search(String query,
+            @ToolParam(required=false,description="Single repository owner/name; omit with repositories for multi-repo scope") String repository,
+            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
+            @ToolParam(required=false,description="Optional authorized repository keys for multi-repo search") List<String> repositories) throws Exception {
+        if(repositories!=null&&!repositories.isEmpty()) {
+            if(repository!=null&&!repository.isBlank())throw new IllegalArgumentException("select repository or repositories");
+            return normalizeSearchResponse(searches.searchRepositories(team(),query,repositories,commit));
+        }
+        if(repository==null||repository.isBlank())return normalizeSearchResponse(searches.searchAllAccessible(query));
+        return normalizeSearchResponse(searches.searchRepository(query,repository,commit));
+    }
+
+    private String normalizeSearchResponse(String json) {
+        var root=(tools.jackson.databind.node.ObjectNode)objectMapper.readTree(json);
+        String status=root.path("status").asText("UNKNOWN");
+        if(!root.has("coverage"))root.put("coverage",status);
+        if(!root.has("provenance"))root.put("provenance","ZOEKT");
+        if(!root.has("truncated"))root.put("truncated",false);
+        return objectMapper.writeValueAsString(root);
     }
 
     @Tool(description="Read a UTF-8 source file from a Git repository, optionally limited to a one-based line range.")
@@ -90,20 +118,30 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Last source line, inclusive") Integer endLine) throws Exception {
         RepositoryRecord repo=allowed(repository);
         if(path==null||path.isBlank()||Path.of(path).isAbsolute())throw new IllegalArgumentException("relative source path required");
-        String resolved=resolveGeneration(repo,commit,RepositoryStore.Capability.TEXT).commit();
-        String content=git.readFileAtRevision(Path.of(repo.mirrorPath()),resolved,path,1_048_576);List<String> lines=content.lines().toList();int start=startLine==null?1:Math.max(1,startLine);int end=endLine==null?lines.size():Math.min(lines.size(),endLine);
+        var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.TEXT).orElse(null);
+        if(revision==null)return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        String resolved=revision.commit();
+        String content=git.readFileAtRevision(Path.of(repo.mirrorPath()),resolved,path,1_048_576);
+        List<String> lines=content.lines().toList();
+        final int defaultWindow=80;
+        boolean boundedDefault=startLine==null&&endLine==null;
+        int start=startLine==null?1:Math.max(1,startLine);
+        int end=endLine==null?(boundedDefault?Math.min(lines.size(),defaultWindow):lines.size()):Math.min(lines.size(),endLine);
         if(start>end||end-start>2000)throw new IllegalArgumentException("invalid line range");
         StringBuilder out=new StringBuilder();for(int i=start;i<=end;i++)out.append(i).append(": ").append(lines.get(i-1)).append('\n');
-        return objectMapper.writeValueAsString(java.util.Map.of("repository",repo.key(),"commit",resolved,"path",path,"startLine",start,"endLine",end,"content",out.toString()));
-    }
-
-    private RepositoryStore.GenerationRevision resolveGeneration(RepositoryRecord repo,String commit) {
-        return resolveGeneration(repo,commit,RepositoryStore.Capability.COMPLETE);
-    }
-
-    private RepositoryStore.GenerationRevision resolveGeneration(RepositoryRecord repo,String commit,RepositoryStore.Capability capability) {
-        return repos.resolveGeneration(team(), repo.id(), commit,capability)
-                .orElseThrow(() -> new IllegalStateException("requested indexed revision is unavailable"));
+        var result=new java.util.LinkedHashMap<String,Object>();
+        result.put("repository",repo.key());
+        result.put("commit",resolved);
+        result.put("generation",revision.generation().toString());
+        result.put("path",path);
+        result.put("startLine",start);
+        result.put("endLine",end);
+        result.put("content",out.toString());
+        result.put("truncated",boundedDefault&&lines.size()>defaultWindow);
+        result.put("coverage","TEXT_READY");
+        result.put("provenance","GIT_MIRROR");
+        return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(result,repo.key(),revision,
+                "TEXT_READY","GIT_MIRROR",boundedDefault&&lines.size()>defaultWindow,List.of()));
     }
 
     @Tool(description="Find class, method, or symbol definitions with repository and exact line locations.")
@@ -111,35 +149,43 @@ public class CodeContextTools {
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
         try {
-        return objectMapper.writeValueAsString(symbolRows(symbol,repository,null));
+        var rows=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),
+                () -> symbols.symbolRows(team(),symbol,repository,null));
+        return objectMapper.writeValueAsString(ToolResponses.envelope(repository,null,
+                rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","PARSER",
+                ToolResponses.truncated(rows,100),ToolResponses.page(rows,100)));
         } catch(RuntimeException e){ error=true; throw e; }
         finally { metrics.recordMcp(sample,error); }
     }
 
     @Tool(description="Find definitions at the indexed default branch or a selected exact commit.")
     public String symbol(String symbol,String repository,
-            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit) {
-        var revision=resolveGeneration(allowed(repository),commit,RepositoryStore.Capability.SYMBOLS);
-        return objectMapper.writeValueAsString(java.util.Map.of("repository",repository,"commit",revision.commit(),
-                "results",symbolRows(symbol,repository,revision.generation()),
-                "precise",scipEvidence(revision.generation(),symbol,true)));
-    }
-
-    private List<java.util.Map<String,Object>> symbolRows(String symbol,String repository,UUID generation) {
-        if(symbol==null||symbol.isBlank()||symbol.length()>512)throw new IllegalArgumentException("invalid symbol query");
-        String like="%"+symbol+"%";
-        var args=new java.util.ArrayList<Object>();
-        args.add(team()); args.add(like); args.add(like);
-        String sql="""
-SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,n.node_type,n.symbol,n.qualified_name,n.file_path,n.start_line,n.end_line
-          FROM code_nodes n JOIN index_generations g ON g.id=n.generation_id
-          JOIN repositories r ON r.id=g.repository_id JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-          WHERE r.enabled AND (n.symbol ILIKE ? OR coalesce(n.qualified_name,'') ILIKE ?)""";
-        if(repository!=null&&!repository.isBlank()){sql+=" AND r.owner||'/'||r.name=?";args.add(repository);}
-        if(generation==null) sql+=" AND g.published";
-        else { sql+=" AND g.id=?"; args.add(generation); }
-        sql+=" ORDER BY 1,n.file_path,n.start_line,n.end_line,n.symbol,n.qualified_name,n.id LIMIT 100";
-        return jdbc.queryForList(sql,args.toArray());
+            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
+            @ToolParam(required=false,description="Source path for enclosing-method lookup") String path,
+            @ToolParam(required=false,description="1-based line for enclosing-method lookup") Integer line) throws Exception {
+        var repo=allowed(repository);
+        var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.SYMBOLS).orElse(null);
+        if(revision==null)return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> java.util.Map.of(
+                "rows",symbols.symbolRows(team(),symbol,repository,revision.generation()),
+                "precise",symbols.scipEvidence(revision.generation(),symbol,true)));
+        @SuppressWarnings("unchecked")
+        var rows=(List<java.util.Map<String,Object>>)queryResult.get("rows");
+        var result=new java.util.LinkedHashMap<String,Object>();
+        result.put("repository",repository);
+        result.put("commit",revision.commit());
+        result.put("generation",revision.generation().toString());
+        result.put("results",ToolResponses.page(rows,100));
+        result.put("truncated",ToolResponses.truncated(rows,100));
+        result.put("precise",queryResult.get("precise"));
+        result.put("coverage",rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY");
+        if(path!=null&&line!=null) {
+            result.put("enclosing",ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),
+                    () -> symbols.enclosingAt(team(),revision.generation(),path,line)));
+        }
+        return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(result,repository,revision,
+                rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","SCIP_OR_PARSER",
+                ToolResponses.truncated(rows,100),ToolResponses.page(rows,100)));
     }
 
     @Tool(description="Return direct callers and callees of a symbol, including evidence and confidence.")
@@ -148,113 +194,74 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,n.node_type,n.s
         boolean error=false;
         try {
         RepositoryRecord repo=allowed(repository);
-        var revision=repos.resolveGeneration(team(),repo.id(),null);
-        return objectMapper.writeValueAsString(revision.isEmpty()?List.of():neighborRows(repo,revision.get().generation(),symbol));
+        var revision=repos.resolveGeneration(team(),repo.id(),null,RepositoryStore.Capability.SYMBOLS);
+        if(revision.isEmpty())return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        var rows=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),
+                () -> graph.neighborRows(repo,revision.get().generation(),symbol));
+        return objectMapper.writeValueAsString(ToolResponses.envelope(repo.key(),revision.get(),
+                rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","GRAPH",
+                ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
         } catch(RuntimeException e){ error=true; throw e; }
         finally { metrics.recordMcp(sample,error); }
     }
 
     @Tool(description="Return structural and compiler-resolved neighbors at the indexed default branch or an exact commit.")
     public String neighbors(String repository,String symbol,
-            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit) {
+            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit) throws Exception {
         var repo=allowed(repository);
-        var revision=resolveGeneration(repo,commit,RepositoryStore.Capability.SYMBOLS);
-        return objectMapper.writeValueAsString(java.util.Map.of("repository",repo.key(),"commit",revision.commit(),
-                "results",neighborRows(repo,revision.generation(),symbol),
-                "precise",scipEvidence(revision.generation(),symbol,false)));
+        var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.SYMBOLS).orElse(null);
+        if(revision==null)return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> java.util.Map.of(
+                "rows",graph.neighborRows(repo,revision.generation(),symbol),
+                "precise",symbols.scipEvidence(revision.generation(),symbol,false)));
+        @SuppressWarnings("unchecked")
+        var rows=(List<java.util.Map<String,Object>>)queryResult.get("rows");
+        var legacy=new java.util.LinkedHashMap<String,Object>();
+        legacy.put("precise",queryResult.get("precise"));
+        return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(legacy,repo.key(),revision,
+                rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","GRAPH_AND_SCIP",
+                ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
     }
 
-    private java.util.Map<String,Object> scipEvidence(UUID generation,String symbol,boolean definitions) {
-        var digest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,generation);
-        if(digest==null)return java.util.Map.of("status","SCIP_UNAVAILABLE","occurrences",List.of(),"relationships",List.of());
-        var occurrences=jdbc.queryForList("""
-            SELECT s.symbol_key,o.file_path,o.start_line,o.start_column,o.end_line,o.end_column,o.position_encoding,o.roles
-            FROM symbol_occurrences o JOIN semantic_symbols s ON s.id=o.symbol_id AND s.generation_id=o.generation_id
-            WHERE o.generation_id=? AND (s.symbol_key=? OR s.declaring_type=?)
-              AND (NOT ? OR (o.roles & 1)=1)
-            ORDER BY o.file_path,o.start_line,o.start_column,s.symbol_key,o.end_line,o.end_column,o.roles LIMIT 101
-            """,generation,symbol,symbol,definitions);
-        List<java.util.Map<String,Object>> relationships=definitions?List.of():jdbc.queryForList("""
-            SELECT src.symbol_key AS source,dst.symbol_key AS target,
-                   e.reference_link,e.implementation_link,e.type_definition_link,e.definition_link
-            FROM semantic_symbol_relationships e
-            JOIN semantic_symbols src ON src.id=e.source_symbol AND src.generation_id=e.generation_id
-            JOIN semantic_symbols dst ON dst.id=e.target_symbol AND dst.generation_id=e.generation_id
-            WHERE e.generation_id=? AND (src.symbol_key=? OR src.declaring_type=? OR dst.symbol_key=? OR dst.declaring_type=?)
-            ORDER BY 1,2,3,4,5,6 LIMIT 101
-            """,generation,symbol,symbol,symbol,symbol);
-        return java.util.Map.of("status","AVAILABLE_FOR_INDEXED_DOCUMENTS","source","SCIP","artifactSha256",digest,
-                "occurrences",occurrences.subList(0,Math.min(100,occurrences.size())),
-                "relationships",relationships.subList(0,Math.min(100,relationships.size())),
-                "truncated",occurrences.size()>100||relationships.size()>100);
-    }
-
-    private List<java.util.Map<String,Object>> neighborRows(RepositoryRecord r,UUID generation,String symbol) {
-        if(symbol==null||symbol.isBlank()||symbol.length()>512)throw new IllegalArgumentException("invalid symbol query");
-        String like="%"+symbol+"%";
-        return jdbc.queryForList("""
-SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,source.symbol AS from_symbol,target.symbol AS to_symbol,e.edge_type,e.evidence,e.confidence,source.file_path,source.start_line
-          FROM code_edges e JOIN code_nodes source ON source.id=e.source_node LEFT JOIN code_nodes target ON target.id=e.target_node
-          JOIN index_generations g ON g.id=e.generation_id JOIN repositories r ON r.id=g.repository_id WHERE g.repository_id=? AND g.id=? AND (coalesce(source.qualified_name,'') ILIKE ? OR coalesce(target.qualified_name,'') ILIKE ?)
-        UNION ALL
-        SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,caller.symbol_key AS from_symbol,target.symbol_key AS to_symbol,'SEMANTIC_'||edge.resolution_status AS edge_type,
-               edge.evidence,edge.confidence,site.file_path,site.start_line
-          FROM semantic_call_edges edge
-          JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id
-          LEFT JOIN semantic_symbols target ON target.id=edge.target_symbol_id
-          JOIN semantic_call_sites site ON site.id=edge.call_site_id
-          JOIN index_generations g ON g.id=edge.generation_id JOIN repositories r ON r.id=g.repository_id
-         WHERE g.repository_id=? AND g.id=? AND (caller.symbol_key ILIKE ? OR coalesce(target.symbol_key,'') ILIKE ?)
-        ORDER BY file_path,start_line,from_symbol,to_symbol,edge_type,evidence,confidence
-        LIMIT 200""",r.id(),generation,like,like,r.id(),generation,like,like);
-    }
-
-    public String semantic_search(String query,String repository,Integer limit) {
+    public String semantic_search(String query,String repository,Integer limit) throws Exception {
         return semantic_search(query,repository,limit,null);
     }
 
     @Tool(description="Find code chunks by natural language using the self-hosted embedding model and pgvector cosine distance.")
     public String semantic_search(String query,String repository,Integer limit,
-            @ToolParam(required=false,description="Exact Git commit SHA, requires repository") String commit){
+            @ToolParam(required=false,description="Exact Git commit SHA, requires repository") String commit) throws Exception {
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
         try {
-        if(query==null||query.isBlank())throw new IllegalArgumentException("semantic search query is required");
-        if(query.length()>1024)throw new IllegalArgumentException("semantic search query exceeds 1024 characters");
         RepositoryRecord scoped=repository==null||repository.isBlank()?null:allowed(repository);
         if(commit!=null&&scoped==null)throw new IllegalArgumentException("repository is required with an exact commit");
-        var revision=commit==null?null:resolveGeneration(scoped,commit,RepositoryStore.Capability.EMBEDDINGS);
-        var space=com.wynk.codecontext.index.EmbeddingSpace.current(embeddings,props.embeddingDimensions());
-        String scope=revision!=null?"g.id=?":scoped!=null?"g.published AND r.id=?":"g.published";
-        var scopeArgs=new java.util.ArrayList<Object>();
-        if(revision!=null)scopeArgs.add(revision.generation());
-        else if(scoped!=null)scopeArgs.add(scoped.id());
-        var staleArgs=new java.util.ArrayList<Object>(List.of(team(),space.fingerprint()));
-        staleArgs.addAll(scopeArgs);
-        Integer stale=jdbc.queryForObject("""
-            SELECT count(*) FROM index_generations g JOIN repositories r ON r.id=g.repository_id
-            JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-            WHERE r.enabled AND g.embedding_fingerprint IS DISTINCT FROM ? AND
-            """+scope,Integer.class,staleArgs.toArray());
-        if(stale!=null&&stale>0)throw new IllegalStateException("semantic indexes require reindexing for the configured embedding model");
-        float[] v=embeddings.embed(query);if(v.length!=props.embeddingDimensions())throw new IllegalStateException("embedding model dimension mismatch");
-        for(float value:v)if(!Float.isFinite(value))throw new IllegalStateException("embedding model returned a non-finite vector");
-        String vec="["+String.join(",",java.util.stream.IntStream.range(0,v.length).mapToObj(i->Float.toString(v[i])).toList())+"]";
-        int n=limit==null?10:Math.max(1,Math.min(limit,50));
-        String sql="""
-SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.symbol,c.start_line,c.end_line,c.content,
-            1-(c.embedding <=> ?::vector) AS similarity FROM code_chunks c JOIN index_generations g ON g.id=c.generation_id
-            JOIN repositories r ON r.id=g.repository_id JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-            WHERE r.enabled AND c.embedding IS NOT NULL AND g.embedding_fingerprint=?""";
-
-        sql+=" AND "+scope+" ORDER BY c.embedding <=> ?::vector, repository,c.file_path,c.start_line,c.end_line,c.symbol,c.id LIMIT ?";
-        var args=new java.util.ArrayList<Object>(List.of(vec,team(),space.fingerprint()));
-        args.addAll(scopeArgs);
-        args.add(vec);
-        args.add(n);
-        List<?> rows=jdbc.queryForList(sql,args.toArray());
-        space.requireCurrent(embeddings);
-        return objectMapper.writeValueAsString(rows);
+        if(query==null||query.isBlank()||query.length()>1024)
+            throw new IllegalArgumentException("semantic search query must contain at most 1024 characters");
+        var revision=commit==null?null:repos.resolveGeneration(team(),scoped.id(),commit,RepositoryStore.Capability.EMBEDDINGS).orElse(null);
+        if(commit!=null&&revision==null) {
+            boolean indexed=repos.resolveGeneration(team(),scoped.id(),commit,RepositoryStore.Capability.TEXT).isPresent();
+            return objectMapper.writeValueAsString(ToolResponses.unavailable(scoped.key(),
+                    indexed?"EMBEDDINGS_UNAVAILABLE":"NOT_INDEXED"));
+        }
+        int n=limit==null?10:limit;
+        List<java.util.Map<String,Object>> rows;
+        try {
+            rows=searches.semanticSearch(team(),query,scoped,revision,n);
+        } catch(IllegalStateException embeddingPolicy) {
+            // Fingerprint/model mismatch must stay hard failures so callers reindex; do not soft-mask.
+            throw embeddingPolicy;
+        } catch(RuntimeException embeddingFailure) {
+            return objectMapper.writeValueAsString(ToolResponses.unavailable(
+                    scoped==null?null:scoped.key(),"EMBEDDINGS_UNAVAILABLE"));
+        }
+        boolean truncated=rows.size()>n;
+        var page=ToolResponses.page(rows,n);
+        var legacy=new java.util.LinkedHashMap<String,Object>();
+        legacy.put("status",page.isEmpty()?"NO_MATCHES":"COMPLETE");
+        legacy.put("resolvedCommit",revision==null?java.util.Map.of("policy","PUBLISHED_DEFAULT"):java.util.Map.of("commit",revision.commit(),"generation",revision.generation().toString()));
+        return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(legacy,
+                scoped==null?null:scoped.key(),revision,page.isEmpty()?"NO_MATCHES":"EMBEDDINGS_READY",
+                "PGVECTOR",truncated,page));
         } catch(RuntimeException e){ error=true; throw e; }
         finally { metrics.recordMcp(sample,error); }
     }
@@ -268,13 +275,16 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             @ToolParam(required=false,description="First line to blame, defaults to 1") Integer startLine,
             @ToolParam(required=false,description="Last line to blame, defaults to the first line") Integer endLine) throws Exception {
         var repo=allowed(repository);
-        var revision=resolveGeneration(repo,commit);
+        var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        if(revision==null)return ToolResponses.unavailable(repo.key(),"NOT_INDEXED");
         if(path!=null) {
             int start=startLine==null?1:startLine;
             var entries=git.blame(Path.of(repo.mirrorPath()),revision.commit(),path,start,endLine==null?start:endLine);
-            return java.util.Map.of("repository",repo.key(),"commit",revision.commit(),"path",path,
-                    "evidenceType","GIT_BLAME","results",entries,
-                    "ownership",git.codeOwners(Path.of(repo.mirrorPath()),revision.commit(),path));
+            var legacy=new java.util.LinkedHashMap<String,Object>();
+            legacy.put("path",path);
+            legacy.put("evidenceType","GIT_BLAME");
+            legacy.put("ownership",git.codeOwners(Path.of(repo.mirrorPath()),revision.commit(),path));
+            return ToolResponses.mergeEnvelope(legacy,repo.key(),revision,"COMPLETE","GIT_BLAME",false,entries);
         }
         int maximum=limit==null?20:Math.max(1,Math.min(100,limit));
         var entries=git.firstParentHistory(Path.of(repo.mirrorPath()),revision.commit(),maximum+1);
@@ -282,9 +292,11 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         result.put("repository",repo.key());
         result.put("commit",revision.commit());
         result.put("traversal","FIRST_PARENT");
-        result.put("results",entries.subList(0,Math.min(maximum,entries.size())));
-        result.put("truncated",entries.size()>maximum);
-        return result;
+        var page=ToolResponses.page(entries,maximum);
+        result.put("results",page);
+        result.put("truncated",ToolResponses.truncated(entries,maximum));
+        return ToolResponses.mergeEnvelope(result,repo.key(),revision,"COMPLETE","GIT_HISTORY",
+                ToolResponses.truncated(entries,maximum),page);
     }
 
     private static boolean exactCommit(String value) {
@@ -302,8 +314,9 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         if(!exactCommit(beforeCommit)||!exactCommit(afterCommit))throw new IllegalArgumentException("both exact commits are required");
         int start=offset==null?0:offset;
         if(start<0)throw new IllegalArgumentException("offset must be nonnegative");
-        var before=resolveGeneration(repo,beforeCommit);
-        var after=resolveGeneration(repo,afterCommit);
+        var before=repos.resolveGeneration(team(),repo.id(),beforeCommit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        var after=repos.resolveGeneration(team(),repo.id(),afterCommit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        if(before==null||after==null)return ToolResponses.unavailable(repo.key(),"NOT_INDEXED");
         boolean registryRequested=registrySubject!=null||registryBefore!=null||registryAfter!=null;
         if(registryRequested&&(registrySubject==null||registryBefore==null||registryAfter==null))
             throw new IllegalArgumentException("both explicit registry versions and their subject are required");
@@ -312,6 +325,11 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             if(registryRequested)result.put("registryEvidence",com.wynk.codecontext.port.contract.compat.SchemaRegistryEvidence.read(
                     objectMapper,schemaRegistryUrl,schemaRegistryHosts,schemaRegistryBindings,schemaRegistryAuthorization,
                     repo.key(),registrySubject,registryBefore,registryAfter));
+            result.put("resolvedRevision",java.util.Map.of("commit",after.commit(),"generation",after.generation().toString()));
+            result.put("coverage",result.getOrDefault("status","COMPLETE"));
+            result.put("provenance","CONTRACT_INDEX");
+            result.putIfAbsent("truncated",false);
+            result.putIfAbsent("results",result.getOrDefault("changes",List.of()));
             return result;
         }
         if(registryRequested)throw new IllegalArgumentException("select OpenAPI or schema registry evidence");
@@ -327,6 +345,11 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
                     openApiPath,start));
         result.put("repository",repo.key());result.put("beforeCommit",beforeCommitSha);result.put("afterCommit",afterCommitSha);
         result.put("path",openApiPath);
+        result.put("resolvedRevision",java.util.Map.of("commit",after.commit(),"generation",after.generation().toString()));
+        result.put("coverage",result.getOrDefault("status","COMPLETE"));
+        result.put("provenance","OASDIFF");
+        result.putIfAbsent("truncated",false);
+        result.putIfAbsent("results",result.getOrDefault("changes",List.of()));
         return result;
     }
 
@@ -401,10 +424,16 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
                     closed.put("mergeResultSnapshot",ready.isEmpty()
                             ?java.util.Map.of("status","NOT_READY","commit",mergeResult)
                             :java.util.Map.of("status","READY","commit",ready.get().commit(),
-                                    "generation",ready.get().generation().toString()));
+                                    "generation",ready.get().generation().toString(),
+                                    "resolvedRevision",java.util.Map.of("commit",ready.get().commit(),
+                                            "generation",ready.get().generation().toString())));
                 } else {
                     closed.put("mergeResultSnapshot",java.util.Map.of("status","MERGE_RESULT_COMMIT_UNAVAILABLE"));
                 }
+                closed.put("coverage","INCOMPLETE");
+                closed.put("provenance","PULL_REQUEST_SNAPSHOT");
+                closed.put("truncated",false);
+                closed.put("results",List.of());
                 return closed;
             }
             baseCommit=(String)tracked.get("base_commit");
@@ -413,8 +442,9 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         }
         if(!exactCommit(baseCommit)||!exactCommit(headCommit))throw new IllegalArgumentException("both exact commits are required");
         if(afterPath!=null&&afterPath.length()>4096)throw new IllegalArgumentException("path cursor is too long");
-        var base=resolveGeneration(repo,baseCommit);
-        var head=resolveGeneration(repo,headCommit);
+        var base=repos.resolveGeneration(team(),repo.id(),baseCommit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        var head=repos.resolveGeneration(team(),repo.id(),headCommit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        if(base==null||head==null)return ToolResponses.unavailable(repo.key(),"NOT_INDEXED");
         var mergeBases=knownMergeBase==null?git.mergeBases(Path.of(repo.mirrorPath()),base.commit(),head.commit()):List.of(knownMergeBase);
         var result=new java.util.LinkedHashMap<String,Object>();
         result.put("repository",repo.key());
@@ -423,6 +453,11 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         result.put("mergeBases",mergeBases.stream().limit(20).toList());
         result.put("mergeBasesTruncated",mergeBases.size()>20);
         result.put("revisionOrigin",pullNumber==null?"CALLER_SUPPLIED":"SIGNED_PROVIDER_EVENT");
+        result.put("resolvedRevision",java.util.Map.of("commit",head.commit(),"generation",head.generation().toString()));
+        result.put("coverage","PARTIAL");
+        result.put("provenance","INDEXED_DIFF");
+        result.put("truncated",false);
+        result.put("results",List.of());
         if(pullNumber!=null)result.put("pullNumber",pullNumber);
         if(mergeBases.size()!=1) {
             result.put("status",mergeBases.isEmpty()?"NO_MERGE_BASE":"AMBIGUOUS_MERGE_BASE");
@@ -434,34 +469,121 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             result.put("status","MERGE_BASE_NOT_INDEXED");
             return result;
         }
-        var files=jdbc.queryForList("""
-            WITH b AS (SELECT file_path,blob_sha FROM generation_files WHERE generation_id=? AND file_path COLLATE "C">?),
-                 h AS (SELECT file_path,blob_sha FROM generation_files WHERE generation_id=? AND file_path COLLATE "C">?)
-            SELECT coalesce(b.file_path,h.file_path) AS path,b.blob_sha AS before_blob,h.blob_sha AS after_blob,
-                   CASE WHEN b.blob_sha IS NULL THEN 'ADDED' WHEN h.blob_sha IS NULL THEN 'DELETED' ELSE 'MODIFIED' END AS change
-            FROM b FULL JOIN h USING(file_path)
-            WHERE b.blob_sha IS DISTINCT FROM h.blob_sha
-            ORDER BY coalesce(b.file_path,h.file_path) COLLATE "C" LIMIT 101
-            """,baseline.get().generation(),afterPath==null?"":afterPath,head.generation(),afterPath==null?"":afterPath);
-        var page=files.subList(0,Math.min(100,files.size()));
+        Map<String,String> baseFiles=jdbc.query("SELECT file_path,blob_sha FROM generation_files WHERE generation_id=?",rs->{
+            Map<String,String> m=new java.util.HashMap<>();while(rs.next())m.put(rs.getString(1),rs.getString(2));return m;
+        },baseline.get().generation());
+        Map<String,String> headFiles=jdbc.query("SELECT file_path,blob_sha FROM generation_files WHERE generation_id=?",rs->{
+            Map<String,String> m=new java.util.HashMap<>();while(rs.next())m.put(rs.getString(1),rs.getString(2));return m;
+        },head.generation());
+        var delta=com.wynk.codecontext.index.PublishedFileDelta.between(baseFiles,headFiles);
+        String cursor=afterPath==null?"":afterPath;
+        var fileRows=new java.util.ArrayList<java.util.Map<String,Object>>();
+        for(String path:delta.added())if(path.compareTo(cursor)>0)fileRows.add(fileChange(path,null,headFiles.get(path),"ADDED"));
+        for(String path:delta.modified())if(path.compareTo(cursor)>0)fileRows.add(fileChange(path,baseFiles.get(path),headFiles.get(path),"MODIFIED"));
+        for(String path:delta.deleted())if(path.compareTo(cursor)>0)fileRows.add(fileChange(path,baseFiles.get(path),null,"DELETED"));
+        for(var move:delta.renamed()) {
+            if(move.after().compareTo(cursor)>0||move.before().compareTo(cursor)>0) {
+                var row=fileChange(move.after(),baseFiles.get(move.before()),headFiles.get(move.after()),"RENAMED");
+                row.put("beforePath",move.before());
+                row.put("afterPath",move.after());
+                fileRows.add(row);
+            }
+        }
+        fileRows.sort(java.util.Comparator.comparing(r->String.valueOf(r.get("path"))));
+        boolean truncatedFiles=fileRows.size()>100;
+        var page=fileRows.subList(0,Math.min(100,fileRows.size()));
         result.put("files",page);
-        result.put("status","PARTIAL");
+        result.put("results",page);
+        result.put("status",baseline.get().commit().equals(base.commit())?"COMPLETE":"PARTIAL");
         result.put("fileCoverage","INDEXED_FILES");
-        result.put("truncated",files.size()>100);
-        if(files.size()>100)result.put("nextPath",page.getLast().get("path"));
+        result.put("truncated",truncatedFiles);
+        result.put("overlayBase","MERGE_BASE");
+        result.put("staleBaseFactsExcluded",!baseline.get().commit().equals(base.commit())||!baseline.get().generation().equals(base.generation()));
+        if(truncatedFiles)result.put("nextPath",page.getLast().get("path"));
+        var renameAfter=delta.renamed().stream().collect(java.util.stream.Collectors.toMap(
+                com.wynk.codecontext.index.PublishedFileDelta.Move::after,
+                com.wynk.codecontext.index.PublishedFileDelta.Move::before,(a,b)->a));
         var paths=page.stream().map(file -> (String)file.get("path")).toList();
-        var definitions=paths.isEmpty()?List.of():jdbc.queryForList("""
-            SELECT g.commit_sha AS commit, n.file_path,n.symbol,n.qualified_name,n.start_line,n.end_line,n.node_type
-            FROM code_nodes n JOIN index_generations g ON g.id=n.generation_id
-            WHERE (n.generation_id=? OR n.generation_id=?) AND n.file_path IN (
-                SELECT jsonb_array_elements_text(?::jsonb))
-            ORDER BY n.file_path,n.start_line,n.end_line,n.symbol,n.qualified_name,g.commit_sha,n.id LIMIT 101
-            """,baseline.get().generation(),head.generation(),objectMapper.writeValueAsString(paths));
-        result.put("definitionsInChangedFiles",definitions.subList(0,Math.min(100,definitions.size())));
-        result.put("definitionsTruncated",definitions.size()>100);
+        var classified=paths.isEmpty()?List.<java.util.Map<String,Object>>of():classifyPrSymbols(
+                baseline.get().generation(),head.generation(),paths,renameAfter);
+        result.put("definitionsInChangedFiles",classified.subList(0,Math.min(100,classified.size())));
+        result.put("definitionsTruncated",classified.size()>100);
+        result.put("symbolChangeSummary",java.util.Map.of(
+                "added",classified.stream().filter(row->"ADDED".equals(row.get("change"))).count(),
+                "modified",classified.stream().filter(row->"MODIFIED".equals(row.get("change"))).count(),
+                "deleted",classified.stream().filter(row->"DELETED".equals(row.get("change"))).count(),
+                "renamed",classified.stream().filter(row->"RENAMED".equals(row.get("change"))).count(),
+                "unchanged",classified.stream().filter(row->"UNCHANGED".equals(row.get("change"))).count()));
         result.put("contracts",contractDiff(repo,baseline.get(),head,0));
         result.put("impact",impactAtRevisions(repo,baseline.get(),head,null,consumerCommits,1));
         return result;
+    }
+
+    private static java.util.LinkedHashMap<String,Object> fileChange(String path,String before,String after,String change) {
+        var row=new java.util.LinkedHashMap<String,Object>();
+        row.put("path",path);
+        row.put("before_blob",before);
+        row.put("after_blob",after);
+        row.put("change",change);
+        return row;
+    }
+
+    private List<java.util.Map<String,Object>> classifyPrSymbols(UUID baseGeneration,UUID headGeneration,
+                                                                  List<String> paths,java.util.Map<String,String> renameAfterToBefore) throws Exception {
+        var headPaths=new java.util.LinkedHashSet<>(paths);
+        var basePaths=new java.util.LinkedHashSet<>(paths);
+        basePaths.addAll(renameAfterToBefore.values());
+        var headJson=objectMapper.writeValueAsString(List.copyOf(headPaths));
+        var baseJson=objectMapper.writeValueAsString(List.copyOf(basePaths));
+        var classified=jdbc.queryForList("""
+            WITH head_paths AS (SELECT jsonb_array_elements_text(?::jsonb) AS file_path),
+                 base_paths AS (SELECT jsonb_array_elements_text(?::jsonb) AS file_path),
+                 base_nodes AS (
+                   SELECT n.file_path,n.symbol,n.qualified_name,n.start_line,n.end_line,n.node_type
+                   FROM code_nodes n WHERE n.generation_id=? AND n.file_path IN (SELECT file_path FROM base_paths)),
+                 head_nodes AS (
+                   SELECT n.file_path,n.symbol,n.qualified_name,n.start_line,n.end_line,n.node_type
+                   FROM code_nodes n WHERE n.generation_id=? AND n.file_path IN (SELECT file_path FROM head_paths))
+            SELECT coalesce(h.file_path,b.file_path) AS file_path,
+                   coalesce(h.symbol,b.symbol) AS symbol,
+                   coalesce(h.qualified_name,b.qualified_name) AS qualified_name,
+                   h.start_line AS head_start_line,h.end_line AS head_end_line,
+                   b.start_line AS base_start_line,b.end_line AS base_end_line,
+                   coalesce(h.node_type,b.node_type) AS node_type,
+                   CASE WHEN b.qualified_name IS NULL THEN 'ADDED'
+                        WHEN h.qualified_name IS NULL THEN 'DELETED'
+                        WHEN h.start_line IS DISTINCT FROM b.start_line OR h.end_line IS DISTINCT FROM b.end_line THEN 'MODIFIED'
+                        ELSE 'UNCHANGED' END AS change
+            FROM base_nodes b
+            FULL JOIN head_nodes h ON (
+                  h.file_path=b.file_path
+                  OR EXISTS (
+                    SELECT 1 FROM jsonb_each_text(?::jsonb) ren(after_path, before_path)
+                    WHERE ren.after_path=h.file_path AND ren.before_path=b.file_path
+                  )
+                )
+              AND coalesce(h.qualified_name,h.symbol)=coalesce(b.qualified_name,b.symbol)
+              AND h.node_type=b.node_type
+            ORDER BY 1,2,3 LIMIT 101
+            """,headJson,baseJson,baseGeneration,headGeneration,objectMapper.writeValueAsString(renameAfterToBefore));
+        if(renameAfterToBefore.isEmpty())return classified;
+        var out=new java.util.ArrayList<java.util.Map<String,Object>>();
+        for(var row:classified) {
+            String path=(String)row.get("file_path");
+            String beforePath=renameAfterToBefore.get(path);
+            if(beforePath!=null&&"ADDED".equals(row.get("change"))) {
+                var renamed=new java.util.LinkedHashMap<>(row);
+                renamed.put("change","RENAMED");
+                renamed.put("beforePath",beforePath);
+                renamed.put("afterPath",path);
+                out.add(renamed);
+            } else if(renameAfterToBefore.containsValue(path)&&"DELETED".equals(row.get("change"))) {
+                continue;
+            } else {
+                out.add(row);
+            }
+        }
+        return out;
     }
 
     @Tool(description="Return exact deployment revisions, version transitions and authorized service-level runtime evidence.")
@@ -491,6 +613,10 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             ORDER BY d.started_at DESC,d.id LIMIT 51
             """,to,team(),repo.id(),service,environment,to,from,to);
         var results=deployments.subList(0,Math.min(50,deployments.size()));
+        for(var deployment:results) {
+            if(deployment.get("generation") instanceof UUID generation && deployment.get("commit") instanceof String deployedCommit)
+                deployment.put("resolvedRevision",java.util.Map.of("commit",deployedCommit,"generation",generation.toString()));
+        }
         var observations=jdbc.queryForList("""
             SELECT o.id,o.kind,o.destination,o.window_start,o.window_end,o.event_count,o.evidence_key,
                    o.event_count/EXTRACT(EPOCH FROM (o.window_end-o.window_start)) AS events_per_second,
@@ -538,6 +664,9 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         result.put("runtimeObservations",observationPage);
         result.put("runtimeCoverage",observations.isEmpty()?"NO_AUTHORIZED_OBSERVATIONS_IN_WINDOW":"OBSERVED_SERVICE_LEVEL");
         result.put("truncated",deployments.size()>50||observations.size()>100);
+        result.put("coverage",results.isEmpty()?"INCOMPLETE":"RUNTIME_EVIDENCE");
+        result.put("provenance","DEPLOYMENT_AND_RUNTIME_OBSERVATIONS");
+        result.put("results",results);
         if(results.size()>1) {
             var candidate=results.getFirst();
             var prior=results.stream().skip(1).filter(row->!row.get("commit").equals(candidate.get("commit"))).findFirst();
@@ -560,8 +689,10 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             return impact_analysis(contract,repository,null,null);
         var repo=allowed(repository);
         if(!exactCommit(baseCommit)||!exactCommit(headCommit))throw new IllegalArgumentException("both exact provider commits are required");
-        return impactAtRevisions(repo,resolveGeneration(repo,baseCommit),resolveGeneration(repo,headCommit),
-                contract,consumerCommits,hops==null?1:hops);
+        var before=repos.resolveGeneration(team(),repo.id(),baseCommit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        var after=repos.resolveGeneration(team(),repo.id(),headCommit,RepositoryStore.Capability.COMPLETE).orElse(null);
+        if(before==null||after==null)return ToolResponses.unavailable(repo.key(),"NOT_INDEXED");
+        return impactAtRevisions(repo,before,after,contract,consumerCommits,hops==null?1:hops);
     }
 
     private java.util.Map<String,Object> impactAtRevisions(RepositoryRecord repo, RepositoryStore.GenerationRevision before,
@@ -571,6 +702,11 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         var result=new java.util.LinkedHashMap<String,Object>();
         result.put("repository",repo.key());result.put("beforeCommit",before.commit());result.put("afterCommit",after.commit());
         result.put("crossRepositoryHops",hops);
+        result.put("resolvedRevision",java.util.Map.of("commit",after.commit(),"generation",after.generation().toString()));
+        result.put("coverage","PARTIAL");
+        result.put("provenance","CONTRACT_GRAPH");
+        result.put("truncated",false);
+        result.put("results",List.of());
         var left=contractIndexes.atGeneration(repo.id(),before.generation()).orElse(null);
         var right=contractIndexes.atGeneration(repo.id(),after.generation()).orElse(null);
         if(contractIndexes.freshness(left)!=com.wynk.codecontext.port.contract.ContractModels.IndexFreshness.CURRENT
@@ -614,6 +750,7 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
         }
         result.put("unavailableConsumerRevisions",unavailable);
         result.put("impactCandidates",resolution.impacted());
+        result.put("results",resolution.impacted());
         result.put("semanticMethodImpacts",resolution.semanticMethodImpacts().stream().limit(200).toList());
         result.put("truncated",resolution.truncated()||resolution.semanticMethodImpacts().size()>200);
         result.put("skippedRepositories",resolution.skipped());
@@ -633,9 +770,28 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.s
             @ToolParam(required=false, description="Proposed method/API signature for proposed-change classification") String newSignature){
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
-        try { return computeImpactAnalysis(contract,repository,oldSignature,newSignature); }
+        try {
+            var result=new java.util.LinkedHashMap<String,Object>(
+                    computeImpactAnalysis(contract,repository,oldSignature,newSignature));
+            result.putIfAbsent("coverage",result.getOrDefault("status","UNKNOWN"));
+            result.putIfAbsent("provenance","CONTRACT_INDEX");
+            result.putIfAbsent("truncated",false);
+            result.putIfAbsent("results",List.of());
+            return result;
+        }
         catch(SecurityException e) { error=true; throw e; }
-        catch(Exception e) { error=true; return java.util.Map.of("status","FAILED","blocking",false,"reason","Impact analysis could not be completed; consult platform logs.","results",List.of()); }
+        catch(Exception e) {
+            error=true;
+            var failed=new java.util.LinkedHashMap<String,Object>();
+            failed.put("status","FAILED");
+            failed.put("blocking",false);
+            failed.put("reason","Impact analysis could not be completed; consult platform logs.");
+            failed.put("coverage","FAILED");
+            failed.put("provenance","CONTRACT_INDEX");
+            failed.put("truncated",false);
+            failed.put("results",List.of());
+            return failed;
+        }
         finally { metrics.recordMcp(sample,error); }
     }
 

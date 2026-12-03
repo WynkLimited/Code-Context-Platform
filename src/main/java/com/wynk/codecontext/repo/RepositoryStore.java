@@ -98,13 +98,22 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
         if (revision != null && !gitRef && !org.eclipse.jgit.lib.ObjectId.isId(revision)) {
             throw new IllegalArgumentException("an exact Git commit or full branch or tag ref is required");
         }
+        // Capability predicates for non-default lookups. TEXT is independent of full publication so a
+        // push becomes searchable before embeddings/graph/contracts finish. COMPLETE/SYMBOLS/EMBEDDINGS
+        // still address retained former default generations whose readiness flags remain after unpublish.
         String flag=switch(capability) {
-            case COMPLETE -> "g.snapshot_ready";
-            case TEXT -> "g.isolated_snapshot AND g.text_ready";
-            case SYMBOLS -> "g.isolated_snapshot AND g.symbols_ready";
-            case EMBEDDINGS -> "g.isolated_snapshot AND g.embeddings_ready";
+            case COMPLETE -> "g.snapshot_ready OR (NOT g.isolated_snapshot AND g.contracts_ready AND g.symbols_ready AND g.embeddings_ready AND g.text_ready)";
+            case TEXT -> "g.text_ready";
+            case SYMBOLS -> "g.symbols_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
+            case EMBEDDINGS -> "g.embeddings_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
         };
-        String revisionFilter=revision==null?"g.published":gitRef?"""
+        String defaultFilter=switch(capability) {
+            case TEXT -> "g.text_ready";
+            case SYMBOLS -> "g.published AND g.symbols_ready";
+            case EMBEDDINGS -> "g.published AND g.embeddings_ready";
+            case COMPLETE -> "g.published";
+        };
+        String revisionFilter=revision==null?defaultFilter:gitRef?"""
             (g.published OR (%s)) AND EXISTS (
                 SELECT 1 FROM snapshot_git_references f WHERE f.repository_id=r.id
                     AND f.repository_revision=r.configuration_revision AND f.git_ref=? AND f.commit_sha=g.commit_sha)

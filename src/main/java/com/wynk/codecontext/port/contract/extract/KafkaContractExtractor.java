@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 
 public class KafkaContractExtractor implements ContractExtractor {
 
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.2.0";
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
     private static final long MAX_BYTES = 2L * 1024 * 1024;
     private static final Pattern SMALLRYE_TOPIC = Pattern.compile(
@@ -81,6 +81,7 @@ public class KafkaContractExtractor implements ContractExtractor {
         List<ExtractorFileSupport.SourceFile> files = ExtractorFileSupport.read(
                 repository, Set.of(".properties", ".yaml", ".yml", ".java", ".kt", ".py", ".js", ".ts", ".go", ".cs", ".rs"), MAX_BYTES);
         Map<String, String> properties = ContractValueResolver.properties(files);
+        String environment = kafkaEnvironment(properties);
         for (var file : files) {
             Map<String, String> constants = ContractValueResolver.constants(file.content());
             var topicMatcher = SMALLRYE_TOPIC.matcher(file.content());
@@ -96,20 +97,20 @@ public class KafkaContractExtractor implements ContractExtractor {
                             "mp.messaging." + direction + "." + channel + ".value.schema");
                 }
                 SchemaEvidence evidence = schemaEvidence(repository, schema);
-                add(direction.equals("outgoing"), topic, file.path(), "smallrye",
+                add(direction.equals("outgoing"), topic, environment, file.path(), "smallrye",
                         schema, evidence, exports, imports);
             }
             var listener = LISTENER.matcher(file.content());
             while (listener.find()) {
                 String topic = ContractValueResolver.resolve(listener.group(1), constants, properties);
-                if (topic != null) add(false, topic, file.path(), "spring-kafka",
+                if (topic != null) add(false, topic, environment, file.path(), "spring-kafka",
                         null, SchemaEvidence.none(), exports, imports);
             }
             var send = SEND.matcher(file.content());
             if (file.path().endsWith(".java") || file.path().endsWith(".kt")) {
                 while (send.find()) {
                     String topic = ContractValueResolver.resolve(send.group(1), constants, properties);
-                    if (topic != null) add(true, topic, file.path(), "spring-kafka",
+                    if (topic != null) add(true, topic, environment, file.path(), "spring-kafka",
                             null, SchemaEvidence.none(), exports, imports);
                 }
             }
@@ -117,47 +118,47 @@ public class KafkaContractExtractor implements ContractExtractor {
             if (file.path().endsWith(".java") || file.path().endsWith(".kt")) {
                 while (producerRecord.find()) {
                     String topic = ContractValueResolver.resolve(producerRecord.group(1), constants, properties);
-                    if (topic != null) add(true, topic, file.path(), "kafka-producer-record",
+                    if (topic != null) add(true, topic, environment, file.path(), "kafka-producer-record",
                             null, SchemaEvidence.none(), exports, imports);
                 }
             }
             var pythonProduce = PYTHON_PRODUCE.matcher(file.content());
             while (pythonProduce.find()) {
-                add(true, pythonProduce.group(1), file.path(), "python-confluent-kafka",
+                add(true, pythonProduce.group(1), environment, file.path(), "python-confluent-kafka",
                         null, SchemaEvidence.none(), exports, imports);
             }
             var pythonSubscribe = PYTHON_SUBSCRIBE.matcher(file.content());
             while (pythonSubscribe.find()) {
-                add(false, pythonSubscribe.group(1), file.path(), "python-confluent-kafka",
+                add(false, pythonSubscribe.group(1), environment, file.path(), "python-confluent-kafka",
                         null, SchemaEvidence.none(), exports, imports);
             }
             var kafkaJsSend = KAFKAJS_SEND.matcher(file.content());
             while (kafkaJsSend.find()) {
-                add(true, kafkaJsSend.group(1), file.path(), "kafkajs", null, SchemaEvidence.none(), exports, imports);
+                add(true, kafkaJsSend.group(1), environment, file.path(), "kafkajs", null, SchemaEvidence.none(), exports, imports);
             }
             var kafkaJsSubscribe = KAFKAJS_SUBSCRIBE.matcher(file.content());
             while (kafkaJsSubscribe.find()) {
-                add(false, kafkaJsSubscribe.group(1), file.path(), "kafkajs", null, SchemaEvidence.none(), exports, imports);
+                add(false, kafkaJsSubscribe.group(1), environment, file.path(), "kafkajs", null, SchemaEvidence.none(), exports, imports);
             }
             var goSaramaSend = GO_SARAMA_SEND.matcher(file.content());
             while (goSaramaSend.find()) {
-                add(true, goSaramaSend.group(1), file.path(), "go-sarama", null, SchemaEvidence.none(), exports, imports);
+                add(true, goSaramaSend.group(1), environment, file.path(), "go-sarama", null, SchemaEvidence.none(), exports, imports);
             }
             var dotnetProduce = DOTNET_CONFLUENT_PRODUCE.matcher(file.content());
             while (dotnetProduce.find()) {
-                add(true, dotnetProduce.group(1), file.path(), "dotnet-confluent-kafka", null, SchemaEvidence.none(), exports, imports);
+                add(true, dotnetProduce.group(1), environment, file.path(), "dotnet-confluent-kafka", null, SchemaEvidence.none(), exports, imports);
             }
             var dotnetConsume = DOTNET_CONFLUENT_CONSUME.matcher(file.content());
             while (dotnetConsume.find()) {
-                add(false, dotnetConsume.group(1), file.path(), "dotnet-confluent-kafka", null, SchemaEvidence.none(), exports, imports);
+                add(false, dotnetConsume.group(1), environment, file.path(), "dotnet-confluent-kafka", null, SchemaEvidence.none(), exports, imports);
             }
             var rustProduce = RUST_RDKAFKA_PRODUCE.matcher(file.content());
             while (rustProduce.find()) {
-                add(true, rustProduce.group(1), file.path(), "rust-rdkafka", null, SchemaEvidence.none(), exports, imports);
+                add(true, rustProduce.group(1), environment, file.path(), "rust-rdkafka", null, SchemaEvidence.none(), exports, imports);
             }
             var rustSubscribe = RUST_RDKAFKA_SUBSCRIBE.matcher(file.content());
             while (rustSubscribe.find()) {
-                add(false, rustSubscribe.group(1), file.path(), "rust-rdkafka", null, SchemaEvidence.none(), exports, imports);
+                add(false, rustSubscribe.group(1), environment, file.path(), "rust-rdkafka", null, SchemaEvidence.none(), exports, imports);
             }
         }
         return new Scan(List.copyOf(exports.values()), List.copyOf(imports.values()));
@@ -166,6 +167,7 @@ public class KafkaContractExtractor implements ContractExtractor {
     private static void add(
             boolean producer,
             String topic,
+            String environment,
             String path,
             String framework,
             String schemaFile,
@@ -173,10 +175,16 @@ public class KafkaContractExtractor implements ContractExtractor {
             Map<String, ContractExport> exports,
             Map<String, ContractImport> imports
     ) {
-        ContractIdentity identity = ContractIdentity.ofKafka(topic.strip());
+        ContractIdentity identity = ContractIdentity.ofKafka(topic.strip(), environment);
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("framework", framework);
         metadata.put("direction", producer ? "producer" : "consumer");
+        if (environment != null && !environment.isBlank()) {
+            metadata.put("environment", environment);
+            metadata.put("environmentResolved", true);
+        } else {
+            metadata.put("environmentResolved", false);
+        }
         String comparisonSignature = topic + "|undeclared";
         if (schema != null && schema.hash() != null) {
             metadata.put("schema", schema.hash());
@@ -187,6 +195,8 @@ public class KafkaContractExtractor implements ContractExtractor {
             } else {
                 comparisonSignature = topic + "|" + schema.hash();
             }
+        } else {
+            metadata.put("schemaResolved", false);
         }
         metadata.put("signature", comparisonSignature);
         String key = identity.canonicalKey() + "|" + path;
@@ -197,6 +207,25 @@ public class KafkaContractExtractor implements ContractExtractor {
             imports.putIfAbsent(key, new ContractImport(identity, ContractType.KAFKA, path, topic,
                     null, metadata));
         }
+    }
+
+    /** Source-backed environment binding; unresolved stays null → canonical env part {@code _}. */
+    private static String kafkaEnvironment(Map<String, String> properties) {
+        for (String key : List.of(
+                "code-context.kafka.environment",
+                "kafka.environment",
+                "spring.kafka.properties.environment",
+                "app.environment",
+                "ENVIRONMENT")) {
+            String value = properties.get(key);
+            if (value != null && !value.isBlank()) return value.strip();
+        }
+        String profiles = properties.get("spring.profiles.active");
+        if (profiles != null && !profiles.isBlank()) {
+            String first = profiles.split(",")[0].strip();
+            if (!first.isBlank()) return first;
+        }
+        return null;
     }
 
     private static String property(String content, String key) {
