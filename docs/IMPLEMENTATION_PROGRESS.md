@@ -1,26 +1,29 @@
 # Development progress
 
-## Phase 1–2 hosted acceptance green — December 3, 2026 (late)
+## Phase 3 + implementable Phase 4 hosted green — December 4, 2026
 
-**Development complete for Phase 1–2 executable scope. Acceptance verification: GO for mandatory hosted gates on this SHA. Production readiness: still NO-GO** (staging/operator/external CCP-14/20/24/25 evidence outstanding).
+**Development complete for Phase 1–3 executable scope and Phase 4 code that does not require external staging/IdP/provider access. Acceptance verification: GO for mandatory hosted gates on this SHA. Production readiness: NO-GO** (CCP-14/16/18–22/24/25 need staging, owners, or live credentials).
 
 | Record | Current evidence |
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
-| Verified SHA | `576ca605cd33ae4c028a5159d956b11ed732baa6` |
-| Hosted CI | [47169920932](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47169920932) **success** |
-| Unit | **396** pass / 0 fail / 0 error / 0 skip |
-| Postgres-integration | **21** pass / 0 fail / 0 error / 0 skip (SharedLibrary 7/7, LeastPrivilege, Graphify 3, retention, contract cache, lease JVM, replica, Maven remote, onboarding, lifecycle, refresh, GitHub App) |
-| SCIP E2E | OK (workflow step success) |
-| Logical backup/restore | **PASS** — populated acceptance schema `shared_impact_e7504cfc943b4ddf9e34221c5b9bc626` fingerprinted |
-| Report gates | All post-IT verify steps success (acceptance, least-privilege, Graphify, retention, contract cache, lease, replica, Maven, onboarding, lifecycle, refresh, GitHub App) |
-| Handoff safety | Retained: `@Order(MAX)` on real impact corpus + SchemaHandoff refuses empty repos/semantic/impact. New unannotated ITs default to `MAX/2` and run before corpus; empty handoff fails the class (not silent). |
-| Phase 1 acceptance | **GO** (hosted mandatory gates) |
-| Phase 2 acceptance | **GO** (hosted mandatory gates) |
-| Phase 3 progress | CCP-09/10 `e3bdfb0` hosted CI [47174195752](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47174195752) **failed**: `neighbors` mixed-graph `SELECT DISTINCT … ORDER BY cr.owner` invalid under Postgres. Fix: order by select-list ordinals only. CCP-11/12/13 + CCP-15/17 local work staged with that fix. |
-| Follow-up SHA | `31870f75379429f768177895a2d72bceb784e460` — mixed-graph SQL fix + CCP-11–13/15/17 implementables |
-| Hosted CI (follow-up) | [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) in progress |
-| Exact next action | Verify 31870f7 mandatory gates; record Phase 4–5 external blockers. |
+| Verified SHA | `31870f75379429f768177895a2d72bceb784e460` |
+| Hosted CI | [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) **success** |
+| Unit | **406** pass / 0 fail / 0 error / 0 skip |
+| Script tests | **10** pass (backup/restore 6 + gold scorer 4) |
+| Postgres-integration | **21** pass / 0 fail / 0 error / 0 skip |
+| SCIP E2E | OK |
+| Logical backup/restore | **PASS** |
+| Report gates | All post-IT verify steps success |
+| Prior Phase 1–2 SHA | `576ca605cd33ae4c028a5159d956b11ed732baa6` / CI [47169920932](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47169920932) retained as earlier green baseline |
+| Handoff safety | Retained SchemaHandoff + `@Order(MAX)` corpus guard |
+| Phase 1 acceptance | **GO** |
+| Phase 2 acceptance | **GO** |
+| Phase 3 acceptance | **GO** (CCP-09–13 hosted; provider PR/issue/incident **text** remains withheld pending CCP-25 policy) |
+| Phase 4 development | **Partial** — CCP-15 meters/alerts + CCP-17 isolation packaging/checks landed. CCP-14/16/18–22 require external staging/IdP/registry/OTel/agent owners |
+| Phase 5 | **Blocked** on CCP-24/25 exact-candidate + pilot-scope sign-off |
+| External blockers | CCP-14 whole-env recovery; CCP-16 SLO load; CCP-18 GitHub/IdP; CCP-19 Schema Registry/OTel; CCP-20 k8s apply; CCP-21 agent clients; CCP-22 fault drills; CCP-24 release candidate; CCP-25 pilot scope record |
+| Exact next action | Owner/staging intervention for CCP-25 scope + CCP-20 apply; no further duplicate CI without code change |
 
 ## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
 
