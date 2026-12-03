@@ -172,7 +172,7 @@ public class ScipGenerationCoordinator {
                          AND (g.scip_fingerprint IS DISTINCT FROM ?))
                     """, Boolean.class, repository, commit, fingerprint));
                 // Isolated PR/snapshot generations and default-path generations must both receive late SCIP.
-                if (needsIsolated) indexing.enqueueSnapshot(repository, commit);
+                if (needsIsolated) indexing.enqueueSnapshotScipLate(repository, commit, fingerprint);
                 if (needsDefaultPath) {
                     var identity = jdbc.queryForList("SELECT owner,name FROM repositories WHERE id=?", repository);
                     if (!identity.isEmpty()) {

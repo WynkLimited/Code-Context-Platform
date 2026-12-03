@@ -126,6 +126,17 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
         return "index";
     }
     public UUID enqueueSnapshot(UUID repositoryId, String commit) {
+        return enqueueSnapshot(repositoryId, commit, "snapshot:" + repositoryId + ":" + commit.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** Isolated re-index keyed by SCIP artifact digest so late enrichment can follow a completed snapshot. */
+    public UUID enqueueSnapshotScipLate(UUID repositoryId, String commit, String fingerprint) {
+        if (fingerprint == null || fingerprint.isBlank()) throw new IllegalArgumentException("SCIP fingerprint is required");
+        String sha = commit.toLowerCase(java.util.Locale.ROOT);
+        return enqueueSnapshot(repositoryId, commit, "snapshot-scip-late:" + repositoryId + ":" + sha + ":" + fingerprint);
+    }
+
+    private UUID enqueueSnapshot(UUID repositoryId, String commit, String idempotencyKey) {
         if (!org.eclipse.jgit.lib.ObjectId.isId(commit)) {
             throw new IllegalArgumentException("an exact 40-character Git commit is required");
         }
@@ -140,7 +151,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
               error=CASE WHEN index_jobs.state='FAILED' THEN NULL ELSE index_jobs.error END,
               updated_at=now()
             RETURNING id
-            """, UUID.class, repositoryId, sha, sha, "snapshot:" + repositoryId + ":" + sha);
+            """, UUID.class, repositoryId, sha, sha, idempotencyKey);
         requestScip(repositoryId,sha,job);
         return job;
     }

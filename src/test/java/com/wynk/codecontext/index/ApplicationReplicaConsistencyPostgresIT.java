@@ -168,7 +168,8 @@ class ApplicationReplicaConsistencyPostgresIT {
                     "SPRING_FLYWAY_DEFAULT_SCHEMA",schema,"CODE_CONTEXT_API_KEYS","replica=replica-integration-token"));
             env.putAll(Map.of("CODE_CONTEXT_ADMIN_API_KEYS","admin=replica-admin-token","REPOSITORY_ROOT",root.resolve("mirrors").toString(),
                     "LOCAL_GIT_ROOT",root.resolve("sources").toString(),"MAX_INDEX_CONCURRENCY","1","INDEX_POLL_MS","100",
-                    "GRAPHIFY_ENABLED","false","GENERATION_GC_POLL_MS","3600000","CONTRACT_REFRESH_POLL_MS","3600000"));
+                    "GRAPHIFY_ENABLED","false","GENERATION_GC_POLL_MS","3600000","CONTRACT_REFRESH_POLL_MS","3600000",
+                    "INDEX_REBUILD_POLL_MS","3600000"));
             for(var entry:Map.of("ZOEKT_INDEXER","zoekt-git-index","ZOEKT_CLEANER","zoekt-local-sync","ZOEKT_INDEX_ROOT",root.resolve("index").toString(),
                     "ZOEKT_WEB_SERVER","http://localhost:6070","OLLAMA_BASE_URL","http://localhost:11434","EMBEDDING_MODEL","qwen3-embedding:0.6b").entrySet())
                 env.put(entry.getKey(),System.getenv().getOrDefault(entry.getKey(),entry.getValue()));

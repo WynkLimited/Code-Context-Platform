@@ -8,10 +8,11 @@
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
 | Prior verification SHA | `805f56f31e0e9e4324f5961d7d8c719878495ba7` — CI run [47078693087](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47078693087) **failed** (unit 396 green; SCIP E2E OK; postgres-integration 21 tests: 10 fail / 1 error). |
-| Concrete defects fixed | JDBC `??` for jsonb `?` in `IndexRebuildScheduler` + coalesce IT; Flyway asserts V28→V30; early-text Zoekt MatchCount/FileName assert (line content is base64); replica publication latch overrides 4-arg `ZoektIndexer.index`; removed over-broad `semantic_search` RuntimeException soft-mask; refresh requeue count aligned to build-intent coalesce; onboarding/webhook-catchup remain distinct keys; semantic MCP assertions accept unified envelope. |
-| Local unit (fix SHA) | **396 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1). |
-| Remaining blockers | Hosted `-Ppostgres-integration` + SCIP producer E2E + authenticated MCP acceptance on the pushed fix SHA. Local Docker unavailable. CCP-09/10 out of scope. |
-| Exact next action | Commit/push fix SHA; dispatch `ci.yml` on that SHA; record run URL and phase verdicts only after green gates. |
+| Follow-up SHA | `4596d63cebce49ed1fb5c5821fb02626522635fd` — CI run [47082896824](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47082896824) reduced to **5 failures / 0 errors** (onboarding/refresh/Flyway/early-text/coalesce/least-privilege green; SCIP E2E OK; unit 396). |
+| Concrete defects fixed | JDBC `??` jsonb; Flyway V30; early-text MatchCount/FileName; replica 4-arg Zoekt latch; semantic soft-mask removed; coalesce key rules; semantic SQL scope spacing (`ANDg.published`); late SCIP isolated re-enqueue by fingerprint; force/manual deliveries for intentional rebuilds; symbol envelope emptiness checks; replica rebuild poll deferred. |
+| Local unit (latest) | **396 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1). |
+| Remaining blockers | Hosted postgres-integration must go green on the next pushed SHA. Local Docker unavailable. CCP-09/10 out of scope. |
+| Exact next action | Push second fix SHA; dispatch `ci.yml`; record phase verdicts only after green gates. |
 
 ## Phase 1–2 hosted verification — December 3, 2026
 

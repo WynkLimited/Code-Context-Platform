@@ -99,11 +99,11 @@ public class SearchQueries {
         else if (scoped != null) scopeArgs.add(scoped.id());
         var staleArgs = new ArrayList<Object>(List.of(team, space.fingerprint()));
         staleArgs.addAll(scopeArgs);
-        Integer stale = jdbc.queryForObject("""
-            SELECT count(*) FROM index_generations g JOIN repositories r ON r.id=g.repository_id
-            JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-            WHERE r.enabled AND g.embedding_fingerprint IS DISTINCT FROM ? AND
-            """ + scope, Integer.class, staleArgs.toArray());
+        Integer stale = jdbc.queryForObject(
+                "SELECT count(*) FROM index_generations g JOIN repositories r ON r.id=g.repository_id "
+                        + "JOIN team_repository_access a ON a.repository_id=r.id AND a.team=? "
+                        + "WHERE r.enabled AND g.embedding_fingerprint IS DISTINCT FROM ? AND (" + scope + ")",
+                Integer.class, staleArgs.toArray());
         if (stale != null && stale > 0) {
             throw new IllegalStateException("semantic indexes require reindexing for the configured embedding model");
         }
@@ -117,13 +117,12 @@ public class SearchQueries {
         String literal = "[" + String.join(",", java.util.stream.IntStream.range(0, vector.length)
                 .mapToObj(i -> Float.toString(vector[i])).toList()) + "]";
         int n = Math.max(1, Math.min(limit, 50));
-        String sql = """
-SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.symbol,c.start_line,c.end_line,c.content,
-            1-(c.embedding <=> ?::vector) AS similarity FROM code_chunks c JOIN index_generations g ON g.id=c.generation_id
-            JOIN repositories r ON r.id=g.repository_id JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-            WHERE r.enabled AND c.embedding IS NOT NULL AND g.embedding_fingerprint=? AND """ + scope + """
- ORDER BY c.embedding <=> ?::vector, repository,c.file_path,c.start_line,c.end_line,c.symbol,c.id LIMIT ?
-""";
+        // Prefer explicit concatenation: Java text blocks strip trailing whitespace before scope.
+        String sql = "SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,c.file_path,c.symbol,c.start_line,c.end_line,c.content, "
+                + "1-(c.embedding <=> ?::vector) AS similarity FROM code_chunks c JOIN index_generations g ON g.id=c.generation_id "
+                + "JOIN repositories r ON r.id=g.repository_id JOIN team_repository_access a ON a.repository_id=r.id AND a.team=? "
+                + "WHERE r.enabled AND c.embedding IS NOT NULL AND g.embedding_fingerprint=? AND (" + scope + ") "
+                + "ORDER BY c.embedding <=> ?::vector, repository,c.file_path,c.start_line,c.end_line,c.symbol,c.id LIMIT ?";
         var args = new ArrayList<Object>(List.of(literal, team, space.fingerprint()));
         args.addAll(scopeArgs);
         args.add(literal);

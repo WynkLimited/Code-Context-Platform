@@ -557,7 +557,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         // Recover the same SHA after failed candidates: commit equality cannot establish publication.
         assertNull(jdbc.queryForObject("SELECT generation_id FROM index_jobs WHERE id=?",UUID.class,failedJob));
         org.mockito.Mockito.doCallRealMethod().when(zoektIndexer).index(any(RepositoryRecord.class),any(Path.class),any(UUID.class));
-        indexAndAwait("common-library","successful-retry-"+UUID.randomUUID());
+        indexAndAwait("common-library","manual-successful-retry-"+UUID.randomUUID());
         var recovered=contractIndexes.published(provider).orElseThrow();
         assertEquals(failedCommit,recovered.index().commit());assertNotEquals(lastPublished,recovered.generationId());
         assertEquals(lastPublished,contractIndexes.previousSuccessful(provider,recovered.generationNumber()).orElseThrow().generationId(),
@@ -602,7 +602,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
             var rejected=assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("UPDATE index_generations SET published=true WHERE id=?",before));
             Throwable root=rejected;while(root.getCause()!=null)root=root.getCause();
             assertInstanceOf(java.sql.SQLException.class,root);assertEquals("23514",((java.sql.SQLException)root).getSQLState());
-            assertTrue(newClient.symbols("Fixture/lifecycle-renamed").isEmpty(),"disabled transition must hide the previous symbol graph");
+            assertTrue(symbolHits(newClient.symbols("Fixture/lifecycle-renamed")).isEmpty(),"disabled transition must hide the previous symbol graph");
         }
         UUID targetJob=UUID.fromString(transition.path("indexJob").path("id").asText());
         awaitSucceeded(targetJob,"lifecycle-renamed");
@@ -610,7 +610,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         var current=newClient.file("Fixture/lifecycle-renamed",path);
         assertEquals("Fixture/lifecycle-renamed",current.path("repository").asText());
         assertEquals(pilot,current.path("commit").asText());assertTrue(current.path("content").asText().contains("charlie"));
-        var symbols=newClient.symbols("Fixture/lifecycle-renamed");assertFalse(symbols.isEmpty(),"new published symbols must be visible to the new owning team");
+        var symbols=symbolHits(newClient.symbols("Fixture/lifecycle-renamed"));assertFalse(symbols.isEmpty(),"new published symbols must be visible to the new owning team");
         for(var symbol:symbols){assertEquals("Fixture/lifecycle-renamed",symbol.path("repository").asText());assertEquals(pilot,symbol.path("commit").asText());}
         assertEquals(2L,jdbc.queryForObject("SELECT repository_revision FROM index_generations WHERE id=?",Long.class,repositories.currentGeneration(id).orElseThrow()));
         assertEquals(401,configuration("Fixture/lifecycle-renamed",null).statusCode());
@@ -630,7 +630,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         assertFalse(current.path("content").asText().contains("alpha"));assertFalse(Files.exists(ROOT.resolve("mirrors/Fixture/lifecycle-original")));
         assertTrue(Files.isDirectory(original.resolve(".git")));
         oldClient.rejectFile("Fixture/lifecycle-renamed",path);
-        assertTrue(oldClient.symbols("Fixture/lifecycle-renamed").isEmpty());
+        assertTrue(symbolHits(oldClient.symbols("Fixture/lifecycle-renamed")).isEmpty());
         var denied=client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/repositories/by-id/"+id+"/lifecycle"))
                 .header("X-API-Key","integration-admin-token").GET().build(),HttpResponse.BodyHandlers.ofString());
         assertEquals(404,denied.statusCode(),"former owner must not retain lifecycle administration");
@@ -640,7 +640,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
                     .header("X-API-Key","isolated-integration-admin-token").header("Content-Type","application/json")
                     .method("PATCH",HttpRequest.BodyPublishers.ofString("{\"defaultBranch\":\"main\",\"expectedRevision\":2}")).build(),HttpResponse.BodyHandlers.ofString());
             assertEquals(202,branch.statusCode(),branch.body());
-            assertTrue(newClient.symbols("Fixture/lifecycle-renamed").isEmpty(),"even the same owning team must not read a disabled generation");
+            assertTrue(symbolHits(newClient.symbols("Fixture/lifecycle-renamed")).isEmpty(),"even the same owning team must not read a disabled generation");
             var disabled=client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/repositories/Fixture/lifecycle-renamed"))
                     .header("X-API-Key","isolated-integration-admin-token").DELETE().build(),HttpResponse.BodyHandlers.ofString());
             assertEquals(200,disabled.statusCode(),disabled.body());
@@ -712,7 +712,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
             Throwable cause=rejected;while(cause.getCause()!=null)cause=cause.getCause();
             assertEquals("23514",((java.sql.SQLException)cause).getSQLState());
         }
-        newClient.rejectFile("Fixture/lifecycle-renamed",path);assertTrue(newClient.symbols("Fixture/lifecycle-renamed").isEmpty());
+        newClient.rejectFile("Fixture/lifecycle-renamed",path);assertTrue(symbolHits(newClient.symbols("Fixture/lifecycle-renamed")).isEmpty());
         assertEquals(404,configuration("Fixture/lifecycle-renamed","isolated-integration-token").statusCode(),"App revocation must also revoke configuration discovery");
         var repeat=installationEvent("installation_repositories",removal,removed,true);
         assertEquals(202,repeat.statusCode(),repeat.body());assertTrue(json.readTree(repeat.body()).path("duplicate").asBoolean());
@@ -2049,7 +2049,7 @@ FROM semantic_call_sites WHERE id=?
                 }
                 """);
         try(Git git=Git.open(consumerSource.toFile())){commit(git,"add self-contained SCIP anchor");}
-        indexAndAwait("consumer-service-c","scip-anchor-"+UUID.randomUUID());
+        indexAndAwait("consumer-service-c","manual-scip-anchor-"+UUID.randomUUID());
         UUID anchorGeneration=repositories.currentGeneration(consumer).orElseThrow();
         String dependencyCommit=repositories.currentCommit(consumer).orElseThrow();
         String priorScip=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,anchorGeneration);
@@ -2095,7 +2095,7 @@ FROM semantic_call_sites WHERE id=?
         assertTrue(jdbc.queryForObject("SELECT count(*) FROM code_chunks WHERE generation_id=? AND embedding IS NOT NULL",Integer.class,scipGenerationId)>0);
         jdbc.update("UPDATE contract_index_metadata SET generator_version='force-full-rebuild' WHERE generation_id=?",scipGenerationId);
         jdbc.update("DELETE FROM generation_files WHERE generation_id=?",scipGenerationId);
-        indexAndAwait("consumer-service-c","full-rebuild-equivalence-"+UUID.randomUUID());
+        indexAndAwait("consumer-service-c","force:full-rebuild-equivalence-"+UUID.randomUUID());
         UUID rebuiltGeneration=repositories.currentGeneration(consumer).orElseThrow();
         assertNotEquals(scipGenerationId,rebuiltGeneration);
         assertEquals(scipDigest,jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,rebuiltGeneration),
@@ -2106,7 +2106,7 @@ FROM semantic_call_sites WHERE id=?
         // A generator upgrade must rebuild cached source even when the Git blobs are unchanged.
         jdbc.update("UPDATE contract_index_metadata SET generator_version='legacy-chunk-generator' WHERE generation_id=?",rebuiltGeneration);
         jdbc.update("UPDATE code_chunks SET content_hash='legacy-poisoned-chunk',content='legacy content' WHERE id=(SELECT id FROM code_chunks WHERE generation_id=? ORDER BY id LIMIT 1)",rebuiltGeneration);
-        indexAndAwait("consumer-service-c","generator-upgrade-"+UUID.randomUUID());
+        indexAndAwait("consumer-service-c","force:generator-upgrade-"+UUID.randomUUID());
         UUID upgradedGeneration=repositories.currentGeneration(consumer).orElseThrow();
         assertNotEquals(rebuiltGeneration,upgradedGeneration);
         assertEquals(incrementalSnapshot,indexedGenerationSnapshot(upgradedGeneration),
@@ -2116,7 +2116,7 @@ FROM semantic_call_sites WHERE id=?
         int expectedEmbeddings=jdbc.queryForObject("SELECT count(*) FROM code_chunks WHERE generation_id=?",Integer.class,upgradedGeneration);
         jdbc.update("UPDATE index_generations SET embedding_fingerprint=? WHERE id=?","0".repeat(64),upgradedGeneration);
         org.mockito.Mockito.clearInvocations(embeddingModel);
-        indexAndAwait("consumer-service-c","embedding-space-upgrade-"+UUID.randomUUID());
+        indexAndAwait("consumer-service-c","force:embedding-space-upgrade-"+UUID.randomUUID());
         UUID spaceGeneration=repositories.currentGeneration(consumer).orElseThrow();
         assertNotEquals(upgradedGeneration,spaceGeneration);
         assertEquals(expectedEmbeddings,embeddedInputs().size(),"embedding-space mismatch must re-embed every source chunk");
@@ -2127,7 +2127,7 @@ FROM semantic_call_sites WHERE id=?
         String spaceDigest=jdbc.queryForObject("SELECT scip_fingerprint FROM index_generations WHERE id=?",String.class,spaceGeneration);
         Files.writeString(scipAnchor,Files.readString(scipAnchor).replace("return \"anchor\";","return \"anchor-rotated\";"));
         try(Git git=Git.open(consumerSource.toFile())){commit(git,"scip rotation source edit");}
-        indexAndAwait("consumer-service-c","scip-rotation-"+UUID.randomUUID());
+        indexAndAwait("consumer-service-c","force:scip-rotation-"+UUID.randomUUID());
         String rotatedCommit=repositories.currentCommit(consumer).orElseThrow();
         fulfillScipViaProducer(consumer,consumerSource,rotatedCommit,"src/main/java/app/ScipAnchor.java");
         UUID rotatedGeneration=awaitLateScipGeneration(consumer,rotatedCommit,spaceDigest);
@@ -2525,7 +2525,7 @@ FROM semantic_call_sites WHERE id=?
         for(var entry:arguments.entrySet()) {
             var response=post(client,endpoint,isolatedSession,Map.of("jsonrpc","2.0","id",id++,"method","tools/call","params",Map.of("name",entry.getKey(),"arguments",entry.getValue())),key);
             if(entry.getKey().equals("search_code"))assertTrue(structuredToolPayload(response).path("results").isEmpty(),response.toString());
-            else if(entry.getKey().equals("find_symbol"))assertTrue(structuredToolPayload(response).isArray()&&structuredToolPayload(response).isEmpty(),response.toString());
+            else if(entry.getKey().equals("find_symbol"))assertTrue(symbolHits(structuredToolPayload(response)).isEmpty(),response.toString());
             else assertTrue(response.path("result").path("isError").asBoolean(false)||response.path("error").isObject(),"foreign repository tool must reject access: "+entry.getKey()+" "+response);
             assertFalse(response.toString().contains("return money.convert"),"cross-team response leaked source content: "+entry.getKey());
         }
@@ -2582,6 +2582,12 @@ FROM semantic_call_sites WHERE id=?
 
     private static JsonNode semanticRows(JsonNode payload) {
         return payload!=null&&payload.isArray()?payload:payload.path("results");
+    }
+
+    private JsonNode symbolHits(JsonNode payload) {
+        if(payload==null)return json.createArrayNode();
+        if(payload.isArray())return payload;
+        return payload.path("results");
     }
 
     private void assertSearchResponse(JsonNode toolResponse,String description)throws Exception {
