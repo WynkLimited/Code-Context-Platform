@@ -245,15 +245,7 @@ public class CodeContextTools {
         }
         int n=limit==null?10:limit;
         List<java.util.Map<String,Object>> rows;
-        try {
-            rows=searches.semanticSearch(team(),query,scoped,revision,n);
-        } catch(IllegalStateException embeddingPolicy) {
-            // Fingerprint/model mismatch must stay hard failures so callers reindex; do not soft-mask.
-            throw embeddingPolicy;
-        } catch(RuntimeException embeddingFailure) {
-            return objectMapper.writeValueAsString(ToolResponses.unavailable(
-                    scoped==null?null:scoped.key(),"EMBEDDINGS_UNAVAILABLE"));
-        }
+        rows=searches.semanticSearch(team(),query,scoped,revision,n);
         boolean truncated=rows.size()>n;
         var page=ToolResponses.page(rows,n);
         var legacy=new java.util.LinkedHashMap<String,Object>();

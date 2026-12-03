@@ -168,7 +168,7 @@ jobs:
           docker pull 'eclipse-temurin:21-jdk-noble@sha256:dc333cdac241f073941f043792f2a2f9b790bfe7cd98ef2843c08880986708de'
           bash scripts/ci/verify-scip-producer-e2e.sh | tee target/scip-producer-e2e.log
           grep -q SCIP_PRODUCER_E2E_OK target/scip-producer-e2e.log
-      - name: PostgreSQL V1-V28 shared-library impact integration
+      - name: PostgreSQL V1-V30 shared-library impact integration
         run: |
           set -o pipefail
           mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify 2>&1 | tee target/postgres-integration-maven.log

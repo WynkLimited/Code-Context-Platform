@@ -38,6 +38,13 @@ public final class ReplicaApplicationProcess {
             return new ZoektIndexer(properties,json) {
                 @Override public void index(RepositoryRecord repository,Path checkout,UUID generation) throws Exception {
                     super.index(repository,checkout,generation);
+                    awaitPublicationBoundary(generation);
+                }
+                @Override public void index(RepositoryRecord repository,Path checkout,UUID generation,String commit) throws Exception {
+                    super.index(repository,checkout,generation,commit);
+                    awaitPublicationBoundary(generation);
+                }
+                private void awaitPublicationBoundary(UUID generation) throws Exception {
                     if(Files.exists(directory.resolve("pause"))) {
                         LeaseWorkerProcess.signal(directory.resolve("paused"),generation.toString());
                         while(!Files.exists(directory.resolve("resume")))Thread.sleep(50);

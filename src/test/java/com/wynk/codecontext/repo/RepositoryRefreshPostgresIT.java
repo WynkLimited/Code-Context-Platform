@@ -64,7 +64,9 @@ class RepositoryRefreshPostgresIT {
             repositories.disable(repository.id());assertFalse(first.enqueueOneDue(),"disabled repositories must never be refreshed");
             repositories.insert("fixture","missed-event",repository.cloneUrl(),"team","main","SERVICE",repository.mirrorPath());
             assertTrue(first.enqueueOneDue(),"a later eligible refresh must remain possible after failure and explicit reactivation");
-            assertEquals(2,jdbc.queryForObject("SELECT count(*) FROM index_jobs",Integer.class));
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM index_jobs",Integer.class),
+                    "failed scheduled-head work must requeue through build-intent coalesce rather than insert a second row");
+            assertEquals("QUEUED",jdbc.queryForObject("SELECT state FROM index_jobs",String.class));
         }finally {
             if(indexing!=null)indexing.stopWorkers();if(leases!=null)leases.shutdown();admin.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");
         }

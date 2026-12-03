@@ -167,7 +167,7 @@ class SharedLibraryImpactPostgresIT {
     @Test
     void indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp() throws Exception {
         assertEquals(0, flyway.migrate().migrationsExecuted, "restarting against an existing migrated database must be a no-op");
-        assertEquals("28", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
+        assertEquals("30", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')", Boolean.class)));
 
         Path artifactRepository = ROOT.resolve("maven-repository");
@@ -813,15 +813,15 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
             JsonNode nextSearch;
             do {
                 nextSearch = structuredToolPayload(mcp.tool("search", Map.of("repository", key, "query", "nextBeaconVisible", "commit", nextSha)));
-                if (nextSearch.toString().contains("nextBeaconVisible")) break;
+                if (zoektMatchedFile(nextSearch, "Beacon.java")) break;
                 Thread.sleep(250);
             } while (System.nanoTime() < searchDeadline);
-            assertTrue(nextSearch.toString().contains("nextBeaconVisible"),
+            assertTrue(zoektMatchedFile(nextSearch, "Beacon.java"),
                     "new text must be searchable at the text-ready commit while later analysis is held: " + nextSearch);
             assertTrue(nextSearch.has("coverage") || nextSearch.path("results").isArray(), nextSearch.toString());
 
             var priorSearch = structuredToolPayload(mcp.tool("search", Map.of("repository", key, "query", "priorBeaconVisible", "commit", priorSha)));
-            assertTrue(priorSearch.toString().contains("priorBeaconVisible"),
+            assertTrue(zoektMatchedFile(priorSearch, "Beacon.java"),
                     "commit preceding the latest push must remain searchable: " + priorSearch);
             assertEquals(priorSha, jdbc.queryForObject("SELECT commit_sha FROM index_generations WHERE id=?", String.class, priorGeneration));
 
@@ -863,7 +863,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         awaitSucceeded(first, "intent-coalesce-service");
         UUID generation = repositories.currentGeneration(repositories.id("Fixture", "intent-coalesce-service")).orElseThrow();
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT text_ready AND generation_manifest ? 'generatorVersion' FROM index_generations WHERE id=?",
+                "SELECT text_ready AND generation_manifest ?? 'generatorVersion' FROM index_generations WHERE id=?",
                 Boolean.class, generation)));
         // Corrupt manifest generator version then ask the scheduler to enqueue a safe rebuild.
         jdbc.update("UPDATE index_generations SET generation_manifest = jsonb_set(generation_manifest,'{generatorVersion}','\"0.0.0-stale\"') WHERE id=?",
@@ -1353,8 +1353,10 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertEquals(List.of(specPath,path),pr.path("files").valueStream().map(file->file.path("path").asText()).toList());
         pr.path("files").forEach(file->assertEquals("MODIFIED",file.path("change").asText()));
         var vector=structuredToolPayload(mcp.tool("semantic_search",Map.of("repository",key,"query","method returning a marker","limit",5,"commit",historical)));
-        assertFalse(vector.isEmpty());
-        for(var match:vector)assertEquals(historical,match.path("commit").asText());
+        var vectorRows=semanticRows(vector);
+        assertFalse(vectorRows.isEmpty(),vector.toString());
+        assertTrue(vector.has("coverage")&&vector.has("provenance"),vector.toString());
+        for(var match:vectorRows)assertEquals(historical,match.path("commit").asText());
         long deadline=System.nanoTime()+java.time.Duration.ofSeconds(30).toNanos();
         JsonNode results;
         do {
@@ -2472,7 +2474,9 @@ FROM semantic_call_sites WHERE id=?
         JsonNode semantic=post(client,endpoint,session,Map.of("jsonrpc","2.0","id",8,"method","tools/call","params",Map.of("name","semantic_search","arguments",Map.of("query","a representation that changes character input into textual output","repository","Fixture/common-library","limit",50))));
         assertFalse(semantic.path("result").path("isError").asBoolean(false),"semantic_search MCP call failed: "+semantic);
         JsonNode semanticResults=structuredToolPayload(semantic);
-        assertTrue(semanticResults.isArray(),"semantic_search should return JSON result rows: "+semanticResults);
+        JsonNode semanticHits=semanticRows(semanticResults);
+        assertTrue(semanticHits.isArray()&&!semanticHits.isEmpty(),"semantic_search should return JSON result rows: "+semanticResults);
+        assertTrue(semanticResults.has("coverage")&&semanticResults.has("provenance"),semanticResults.toString());
         assertTrue(semanticResults.toString().contains("src/main/java/org/acme/Money.java"),"semantic retrieval missed the matching method: "+semanticResults);
         assertTrue(semanticResults.toString().contains("convert"),"semantic retrieval omitted symbol evidence: "+semanticResults);
         assertTrue(semanticResults.toString().contains(repositories.currentCommit(repositories.id("Fixture","common-library")).orElseThrow()),"semantic retrieval omitted commit provenance: "+semanticResults);
@@ -2561,6 +2565,23 @@ FROM semantic_call_sites WHERE id=?
             Thread.sleep(250);
         }
         return found;
+    }
+
+    private static boolean zoektMatchedFile(JsonNode searchPayload,String fileSuffix) {
+        if(searchPayload==null||!searchPayload.path("results").isArray())return false;
+        for(JsonNode result:searchPayload.path("results")) {
+            if(result.path("matches").path("MatchCount").asInt(0)<=0)continue;
+            JsonNode files=result.path("matches").path("Files");
+            if(!files.isArray())continue;
+            for(JsonNode file:files) {
+                if(file.path("FileName").asText("").endsWith(fileSuffix))return true;
+            }
+        }
+        return false;
+    }
+
+    private static JsonNode semanticRows(JsonNode payload) {
+        return payload!=null&&payload.isArray()?payload:payload.path("results");
     }
 
     private void assertSearchResponse(JsonNode toolResponse,String description)throws Exception {

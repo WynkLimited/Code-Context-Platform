@@ -94,8 +94,11 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
         // Coalesce by repository + commit + build intent. Distinct rebuild/SCIP/config deliveries keep their keys.
         String normalized=sha==null?"":sha.toLowerCase(java.util.Locale.ROOT);
         String intent=buildIntent(delivery);
+        // Operational deliveries keep durable keys; push/schedule/webhook floods coalesce by intent.
         boolean distinctIntent=delivery!=null&&(delivery.startsWith("manual-")||delivery.startsWith("scip-late:")
-                ||delivery.startsWith("force:")||delivery.startsWith("configuration:"));
+                ||delivery.startsWith("force:")||delivery.startsWith("configuration:")
+                ||delivery.startsWith("onboarding:")||delivery.startsWith("onboarding-retry:")
+                ||delivery.startsWith("webhook-catchup:"));
         String key=distinctIntent?delivery:repo.id()+":"+normalized+":"+intent;
         UUID job=jdbc.queryForObject("""
             INSERT INTO index_jobs(repository_id,commit_sha,requested_commit_sha,idempotency_key,state)

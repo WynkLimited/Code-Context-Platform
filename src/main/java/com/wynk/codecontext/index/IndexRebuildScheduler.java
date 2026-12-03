@@ -36,7 +36,7 @@ public class IndexRebuildScheduler {
               AND (
                 coalesce(g.generation_manifest->>'generatorVersion','') <> ?
                 OR (
-                  g.generation_manifest ? 'scipToolVersion'
+                  g.generation_manifest ?? 'scipToolVersion'
                   AND coalesce(g.generation_manifest->>'scipToolVersion','') <> ?
                 )
               )
