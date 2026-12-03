@@ -290,6 +290,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                     textGeneration=publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,true);
                     zoekt.index(repo,root,textGeneration,sha);
                     publication.publishReadiness(repo.id(),repositorySnapshot.revision(),textGeneration,lease,GenerationPublication.Readiness.TEXT);
+                    metrics.textBecameReady(null);
                 }
             }
             // Corrupt or mismatched inbox artifacts must not fail AST/Kotlin/Graphify indexing.
@@ -342,6 +343,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if(!textAlreadyReady) {
                 zoekt.index(repo,root,gen,sha);
                 publication.publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,GenerationPublication.Readiness.TEXT);
+                    metrics.textBecameReady(null);
             }
             Map<String,String> oldFiles=previous==null?Map.of():jdbc.query("SELECT file_path,blob_sha FROM generation_files WHERE generation_id=?",rs->{Map<String,String> m=new HashMap<>();while(rs.next())m.put(rs.getString(1),rs.getString(2));return m;},previous);
             boolean embeddingsRequired=true;

@@ -31,7 +31,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # never forward the API key to another host
 
 
-def fixture_args(repo):
+def fixture_args(repo, before=SHA, after=SHA):
     return {
         "search": {"query": "class", "repository": repo},
         "read": {"repository": repo, "path": "README.md", "startLine": 1, "endLine": 20},
@@ -39,8 +39,8 @@ def fixture_args(repo):
         "neighbors": {"repository": repo, "symbol": "Main"},
         "semantic_search": {"query": "money conversion", "repository": repo, "limit": 3},
         "history": {"repository": repo, "limit": 5},
-        "contract_diff": {"repository": repo, "beforeCommit": SHA, "afterCommit": SHA},
-        "pr_context": {"repository": repo, "baseCommit": SHA, "headCommit": SHA},
+        "contract_diff": {"repository": repo, "beforeCommit": before or SHA, "afterCommit": after or SHA},
+        "pr_context": {"repository": repo, "baseCommit": before or SHA, "headCommit": after or SHA},
         "incident_context": {"repository": repo, "service": "probe", "environment": "local",
                              "asOf": "2026-01-01T00:00:00Z"},
         "impact": {"repository": repo},
@@ -144,6 +144,11 @@ def main():
     ap.add_argument("--timeout", type=float, default=20.0)
     ap.add_argument("--concurrency", type=int, default=1, help="parallel workers for concurrent MCP load")
     ap.add_argument("--dry-run", action="store_true", help="print plan only; no network")
+    ap.add_argument("--before-commit", default="", help="exact SHA for contract_diff/pr_context before/base")
+    ap.add_argument("--after-commit", default="", help="exact SHA for contract_diff/pr_context after/head")
+    ap.add_argument("--success-only-p95", action="store_true",
+                    help="report HLD p95 using ok samples only (still prints all-status overall)")
+    ap.add_argument("--warm-passes", type=int, default=0, help="discard first N calls per tool as cold warmup")
     a = ap.parse_args()
     repos = [r.strip() for r in a.repositories.split(",") if r.strip()]
     if not repos or a.calls < 1:
@@ -154,7 +159,7 @@ def main():
     if a.dry_run:
         print(f"[dry-run] url={a.url} repos={repos} calls/tool={a.calls} concurrency={a.concurrency}")
         for t in CANONICAL:
-            print(f"  {t} x{a.calls} args={json.dumps(fixture_args(repos[0])[t])}")
+            print(f"  {t} x{a.calls} args={json.dumps(fixture_args(repos[0], a.before_commit, a.after_commit)[t])}")
         for t in LEGACY:
             print(f"  {t} x1 (presence)")
         return 0
@@ -174,7 +179,7 @@ def main():
                 work.append((tool, repos[i % len(repos)]))
         if a.concurrency == 1:
             for tool, repo in work:
-                ms, status, size = client.call(tool, fixture_args(repo)[tool])
+                ms, status, size = client.call(tool, fixture_args(repo, a.before_commit, a.after_commit)[tool])
                 samples[tool].append((ms, status))
                 sizes[tool].append(size)
                 counts[status] += 1
@@ -182,7 +187,7 @@ def main():
             def one(tool, repo):
                 # Separate session per worker — MCP session headers are not thread-safe.
                 worker = Client(a.url, a.api_key, a.timeout)
-                return tool, worker.call(tool, fixture_args(repo)[tool])
+                return tool, worker.call(tool, fixture_args(repo, a.before_commit, a.after_commit)[tool])
             with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
                 futures = [pool.submit(one, tool, repo) for tool, repo in work]
                 for fut in as_completed(futures):
@@ -192,7 +197,7 @@ def main():
                     counts[status] += 1
         legacy = {}
         for tool in LEGACY:
-            _, status, _ = client.call(tool, fixture_args(repos[0])[tool])
+            _, status, _ = client.call(tool, fixture_args(repos[0], a.before_commit, a.after_commit)[tool])
             legacy[tool] = status
     except AuthError as e:
         print(f"FAIL (auth): {e}", file=sys.stderr)

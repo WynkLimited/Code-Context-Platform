@@ -121,6 +121,7 @@ public class ZoektSearchService {
                 resolved.put("generation", revision.get().generation().toString());
                 entry.set("matches", response);
             } catch (Exception failure) {
+                metrics.dependencyFailure("zoekt");
                 var entry = errors.addObject();
                 entry.put("repository", repo.key());
                 entry.put("commit", commit);

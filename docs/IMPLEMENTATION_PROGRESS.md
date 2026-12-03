@@ -1,29 +1,37 @@
 # Development progress
 
-## Phase 3 + implementable Phase 4 hosted green — December 4, 2026
+## Internally executable PRD closure push — December 4, 2026
 
-**Development complete for Phase 1–3 executable scope and Phase 4 code that does not require external staging/IdP/provider access. Acceptance verification: GO for mandatory hosted gates on this SHA. Production readiness: NO-GO** (CCP-14/16/18–22/24/25 need staging, owners, or live credentials).
+**Development (internally executable): complete pending hosted CI on this push. Prior acceptance baseline remains `31870f7` / [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067). Production readiness: NO-GO.**
 
 | Record | Current evidence |
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
-| Verified SHA | `31870f75379429f768177895a2d72bceb784e460` |
-| Hosted CI | [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) **success** |
-| Unit | **406** pass / 0 fail / 0 error / 0 skip |
-| Script tests | **10** pass (backup/restore 6 + gold scorer 4) |
-| Postgres-integration | **21** pass / 0 fail / 0 error / 0 skip |
-| SCIP E2E | OK |
-| Logical backup/restore | **PASS** |
-| Report gates | All post-IT verify steps success |
-| Prior Phase 1–2 SHA | `576ca605cd33ae4c028a5159d956b11ed732baa6` / CI [47169920932](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47169920932) retained as earlier green baseline |
-| Handoff safety | Retained SchemaHandoff + `@Order(MAX)` corpus guard |
-| Phase 1 acceptance | **GO** |
-| Phase 2 acceptance | **GO** |
-| Phase 3 acceptance | **GO** (CCP-09–13 hosted; provider PR/issue/incident **text** remains withheld pending CCP-25 policy) |
-| Phase 4 development | **Partial** — CCP-15 meters/alerts + CCP-17 isolation packaging/checks landed. CCP-14/16/18–22 require external staging/IdP/registry/OTel/agent owners |
-| Phase 5 | **Blocked** on CCP-24/25 exact-candidate + pilot-scope sign-off |
-| External blockers | CCP-14 whole-env recovery; CCP-16 SLO load; CCP-18 GitHub/IdP; CCP-19 Schema Registry/OTel; CCP-20 k8s apply; CCP-21 agent clients; CCP-22 fault drills; CCP-24 release candidate; CCP-25 pilot scope record |
-| Exact next action | Owner/staging intervention for CCP-25 scope + CCP-20 apply; no further duplicate CI without code change |
+| Prior verified SHA | `31870f75379429f768177895a2d72bceb784e460` |
+| Prior hosted CI | [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) **success** (406u / 21 IT / 10 scripts) |
+| Local pre-push | Units **407**/0/0/0; scripts **13**/0 |
+| This push | CCP-14/15/16/17/19/20/22/23/25 **B** remnants: V32 provider metadata store + config gate (default withhold), MCP outcome wiring, k8s scip PVC/producer/preflight/PDB, recovery/fault/registry smoke scripts, hybrid deferral record, pilot-scope template |
+| CCP-25 withhold | Fail-closed by design: `provider-metadata.enabled=false` → `CCP_25_POLICY_MISSING`. Enabling requires signed scope + allowlist; store projects only allowlisted ingested fields (never synthesizes bodies) |
+| Exact next action | Hosted CI on new SHA; then only owner/staging actions remain |
+
+### CCP-01–25 closure matrix (development vs external)
+
+| CCP | Dev status | Implementation evidence | Test/acceptance | Remaining external | Owner action |
+| --- | --- | --- | --- | --- | --- |
+| 01–08 | Done | Prior phases | Hosted GO `31870f7` | — | — |
+| 09–13 | Done | Mixed graph, runtime edges, history/rules, gold scorer | Hosted GO `31870f7` | Historical gold corpus (13) | Optional labeled data |
+| 14 | Dev complete for scripts | `upgrade-baseline-drill.sh`, `whole-env-restore-drill.sh`, logical restore CI | Script dry-run + prior restore CI | WAL/PITR target + RPO/RTO measure | Provide isolated restore target + baselines |
+| 15 | Dev complete | Outcome-tagged MCP meters; TEXT/cleanup/zoekt wiring; alerts | Unit | Staging scrape/alert fire | Scrape + alert simulation |
+| 16 | Tooling complete | Probe: valid SHAs, success-only p95, warm flag | Local dry-run | Footprint load | Run probe on staging with real SHAs |
+| 17 | Dev complete | Isolation scripts in image; prod script check; PDB | Unit/IT | Staging egress/isolation proof + residual sign-off | Security review |
+| 18 | Adapter complete | GitHub App + JWT fixtures | Fixture IT | Live installation/JWKS rotation | Org IdP/GitHub App |
+| 19 | Adapter + packaging | ConfigMap keys; `schema-registry-otel-smoke.py` | Smoke dry-run | Live registry/Collector | Credentials + staging |
+| 20 | Packaging complete | `scip-inbox`/`scip-outbox` PVC, producer, preflight | Manifest review | `kubectl apply` | Apply approved namespace |
+| 21 | Contract complete | `scripts/examples/mcp-context.py` | Example only | Real clients + metrics | Agent owners |
+| 22 | Harness complete | `fault-drill-local.sh` | Dry-run | Cluster drills | Staging ops |
+| 23 | Deferred by gate | `HYBRID_RETRIEVAL_DECISION.md`; config default false | Doc/config | Benchmark enable decision | Confirm defer/enable |
+| 24 | Process ready | Release checklist + CI gates | Needs frozen candidate | Re-run G01–G11 on digest | Cut candidate + sign-off |
+| 25 | Policy gate ready | Template + config allowlist + V32 store empty | Unit | Signed pilot scope | Fill/sign `PILOT_SCOPE_RECORD_TEMPLATE.md` |
 
 ## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
 

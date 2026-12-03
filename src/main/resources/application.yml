@@ -67,6 +67,15 @@ code-context:
   scip-producer-mode: ${SCIP_PRODUCER_MODE:external}
   scip-inbox: ${SCIP_INBOX:}
   scip-request-outbox: ${SCIP_REQUEST_OUTBOX:}
+  # CCP-25 fail-closed provider metadata. Empty allowlists keep all fields withheld.
+  provider-metadata:
+    enabled: ${CODE_CONTEXT_PROVIDER_METADATA_ENABLED:false}
+    approved-pull-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_PULL_FIELDS:}
+    approved-issue-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_ISSUE_FIELDS:}
+    approved-review-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_REVIEW_FIELDS:}
+    approved-incident-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_INCIDENT_FIELDS:}
+  hybrid-retrieval:
+    enabled: ${CODE_CONTEXT_HYBRID_RETRIEVAL_ENABLED:false}
   zoekt:
     indexer: ${ZOEKT_INDEXER:zoekt-git-index}
     cleaner: ${ZOEKT_CLEANER:zoekt-local-sync}

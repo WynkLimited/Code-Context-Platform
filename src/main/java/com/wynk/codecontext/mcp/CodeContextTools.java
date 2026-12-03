@@ -67,14 +67,16 @@ public class CodeContextTools {
     public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics){
         this(s,r,j,e,g,p,contractIndexes,compatibility,impactResolver,objectMapper,contractRefresher,metrics,
                 j==null?null:new SymbolQueries(j),j==null?null:new GraphQueries(j),
-                j==null||e==null||p==null||objectMapper==null?null:new SearchQueries(s,r,j,e,p,objectMapper));
+                j==null||e==null||p==null||objectMapper==null?null:new SearchQueries(s,r,j,e,p,objectMapper),
+                new ApprovedMetadataPolicy());
     }
     @Autowired
-    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches){
+    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches,
+            @org.springframework.beans.factory.annotation.Autowired(required=false) ApprovedMetadataPolicy metadataPolicy){
         search=s;repos=r;jdbc=j;embeddings=e;git=g;props=p;this.contractIndexes=contractIndexes;this.compatibility=compatibility;this.impactResolver=impactResolver;this.objectMapper=objectMapper;this.contractRefresher=contractRefresher;this.metrics=metrics;this.symbols=symbols;this.graph=graph;this.searches=searches;
         this.mixedGraph=j==null?null:new MixedGraphTraversal(j);
         this.applicableRules=g==null?null:new ApplicableRulesResolver(g);
-        this.metadataPolicy=new ApprovedMetadataPolicy();
+        this.metadataPolicy=metadataPolicy==null?new ApprovedMetadataPolicy():metadataPolicy;
         this.ruleCatalogue=j==null?null:new RuleCatalogueStore(j);
     }
     private String team(){return String.valueOf(SecurityContextHolder.getContext().getAuthentication().getPrincipal());}
@@ -84,9 +86,13 @@ public class CodeContextTools {
     public String search_code(String query){
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
-        try { return normalizeSearchResponse(searches.searchAllAccessible(query)); }
-        catch(RuntimeException e){ error=true; throw e; }
-        finally { metrics.recordMcp(sample,error); }
+        String outcome="COMPLETE";
+        try {
+            String json=normalizeSearchResponse(searches.searchAllAccessible(query));
+            outcome=coverageOf(json);
+            return json;
+        } catch(RuntimeException e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"search_code",outcome); }
     }
 
     @Tool(description="Search one or more repositories at the text-ready default branch or an exact indexed commit using Zoekt query syntax.")
@@ -94,12 +100,23 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Single repository owner/name; omit with repositories for multi-repo scope") String repository,
             @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
             @ToolParam(required=false,description="Optional authorized repository keys for multi-repo search") List<String> repositories) throws Exception {
-        if(repositories!=null&&!repositories.isEmpty()) {
-            if(repository!=null&&!repository.isBlank())throw new IllegalArgumentException("select repository or repositories");
-            return normalizeSearchResponse(searches.searchRepositories(team(),query,repositories,commit));
-        }
-        if(repository==null||repository.isBlank())return normalizeSearchResponse(searches.searchAllAccessible(query));
-        return normalizeSearchResponse(searches.searchRepository(query,repository,commit));
+        Timer.Sample sample=metrics.startMcp();
+        boolean error=false;
+        String outcome="COMPLETE";
+        try {
+            String json;
+            if(repositories!=null&&!repositories.isEmpty()) {
+                if(repository!=null&&!repository.isBlank())throw new IllegalArgumentException("select repository or repositories");
+                json=normalizeSearchResponse(searches.searchRepositories(team(),query,repositories,commit));
+            } else if(repository==null||repository.isBlank()) {
+                json=normalizeSearchResponse(searches.searchAllAccessible(query));
+            } else {
+                json=normalizeSearchResponse(searches.searchRepository(query,repository,commit));
+            }
+            outcome=coverageOf(json);
+            return json;
+        } catch(Exception e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"search",outcome); }
     }
 
     private String normalizeSearchResponse(String json) {
@@ -117,10 +134,13 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Optional last source line, defaults to the file end within the response bound") Integer endLine) throws Exception {
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
+        String outcome="COMPLETE";
         try {
-        return read(repository,path,null,startLine,endLine);
-        } catch(Exception e){ error=true; throw e; }
-        finally { metrics.recordMcp(sample,error); }
+            String json=readPayload(repository,path,null,startLine,endLine);
+            outcome=coverageOf(json);
+            return json;
+        } catch(Exception e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"read_file",outcome); }
     }
 
     @Tool(description="Read UTF-8 source at the default branch's published revision or an exact indexed commit.")
@@ -128,6 +148,18 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
             @ToolParam(required=false,description="First source line, inclusive") Integer startLine,
             @ToolParam(required=false,description="Last source line, inclusive") Integer endLine) throws Exception {
+        Timer.Sample sample=metrics.startMcp();
+        boolean error=false;
+        String outcome="COMPLETE";
+        try {
+            String json=readPayload(repository,path,commit,startLine,endLine);
+            outcome=coverageOf(json);
+            return json;
+        } catch(Exception e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"read",outcome); }
+    }
+
+    private String readPayload(String repository,String path,String commit,Integer startLine,Integer endLine) throws Exception {
         RepositoryRecord repo=allowed(repository);
         if(path==null||path.isBlank()||Path.of(path).isAbsolute())throw new IllegalArgumentException("relative source path required");
         var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.TEXT).orElse(null);
@@ -160,14 +192,16 @@ public class CodeContextTools {
     public String find_symbol(String symbol,String repository){
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
+        String outcome="COMPLETE";
         try {
         var rows=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),
                 () -> symbols.symbolRows(team(),symbol,repository,null));
+        outcome=rows.isEmpty()?"NO_MATCHES":"COMPLETE";
         return objectMapper.writeValueAsString(ToolResponses.envelope(repository,null,
                 rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","PARSER",
                 ToolResponses.truncated(rows,100),ToolResponses.page(rows,100)));
-        } catch(RuntimeException e){ error=true; throw e; }
-        finally { metrics.recordMcp(sample,error); }
+        } catch(RuntimeException e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"find_symbol",outcome); }
     }
 
     @Tool(description="Find definitions at the indexed default branch or a selected exact commit.")
@@ -175,9 +209,16 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
             @ToolParam(required=false,description="Source path for enclosing-method lookup") String path,
             @ToolParam(required=false,description="1-based line for enclosing-method lookup") Integer line) throws Exception {
+        Timer.Sample sample=metrics.startMcp();
+        boolean error=false;
+        String outcome="COMPLETE";
+        try {
         var repo=allowed(repository);
         var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.SYMBOLS).orElse(null);
-        if(revision==null)return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        if(revision==null) {
+            outcome="UNAVAILABLE";
+            return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        }
         var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> java.util.Map.of(
                 "rows",symbols.symbolRows(team(),symbol,repository,revision.generation()),
                 "precise",symbols.scipEvidence(revision.generation(),symbol,true)));
@@ -195,26 +236,34 @@ public class CodeContextTools {
             result.put("enclosing",ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),
                     () -> symbols.enclosingAt(team(),revision.generation(),path,line)));
         }
+        outcome=rows.isEmpty()?"NO_MATCHES":"COMPLETE";
         return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(result,repository,revision,
                 rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","SCIP_OR_PARSER",
                 ToolResponses.truncated(rows,100),ToolResponses.page(rows,100)));
+        } catch(Exception e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"symbol",outcome); }
     }
 
     @Tool(description="Return direct callers and callees of a symbol, including evidence and confidence.")
     public String get_neighbors(String repository,String symbol){
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
+        String outcome="COMPLETE";
         try {
         RepositoryRecord repo=allowed(repository);
         var revision=repos.resolveGeneration(team(),repo.id(),null,RepositoryStore.Capability.SYMBOLS);
-        if(revision.isEmpty())return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        if(revision.isEmpty()) {
+            outcome="UNAVAILABLE";
+            return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        }
         var rows=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),
                 () -> graph.neighborRows(repo,revision.get().generation(),symbol));
+        outcome=rows.isEmpty()?"NO_MATCHES":"COMPLETE";
         return objectMapper.writeValueAsString(ToolResponses.envelope(repo.key(),revision.get(),
                 rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","GRAPH",
                 ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
-        } catch(RuntimeException e){ error=true; throw e; }
-        finally { metrics.recordMcp(sample,error); }
+        } catch(RuntimeException e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"get_neighbors",outcome); }
     }
 
     @Tool(description="Return bounded mixed-graph neighbors (structural, semantic and contract edges) at the indexed default branch or an exact commit.")
@@ -222,9 +271,16 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
             @ToolParam(required=false,description="OUTBOUND, INBOUND or BOTH; defaults to OUTBOUND") String direction,
             @ToolParam(required=false,description="Traversal hops from 1 to 3; defaults to 1") Integer hops) throws Exception {
+        Timer.Sample sample=metrics.startMcp();
+        boolean error=false;
+        String outcome="COMPLETE";
+        try {
         var repo=allowed(repository);
         var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.SYMBOLS).orElse(null);
-        if(revision==null)return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        if(revision==null) {
+            outcome="UNAVAILABLE";
+            return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
+        }
         int hopLimit=hops==null?1:hops;
         var dir=MixedGraphTraversal.parseDirection(direction);
         var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> {
@@ -248,8 +304,11 @@ public class CodeContextTools {
                 ?"NO_MATCHES":"SYMBOLS_READY";
         String provenance=Boolean.TRUE.equals(mixed.get("truncated"))||Boolean.TRUE.equals(mixed.get("depthBoundReached"))
                 ?"GRAPH_AND_SCIP_PARTIAL":"GRAPH_AND_SCIP";
+        outcome=status.contains("NO_MATCH")?"NO_MATCHES":(provenance.contains("PARTIAL")?"PARTIAL":"COMPLETE");
         return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(legacy,repo.key(),revision,
                 status,provenance,ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
+        } catch(Exception e){ error=true; outcome="ERROR"; throw e; }
+        finally { metrics.recordMcp(sample,error,"neighbors",outcome); }
     }
 
     public String semantic_search(String query,String repository,Integer limit) throws Exception {
@@ -284,7 +343,7 @@ public class CodeContextTools {
                 scoped==null?null:scoped.key(),revision,page.isEmpty()?"NO_MATCHES":"EMBEDDINGS_READY",
                 "PGVECTOR",truncated,page));
         } catch(RuntimeException e){ error=true; throw e; }
-        finally { metrics.recordMcp(sample,error); }
+        finally { metrics.recordMcp(sample,error,"semantic_search",error?"ERROR":"COMPLETE"); }
     }
 
 
@@ -857,6 +916,7 @@ public class CodeContextTools {
             @ToolParam(required=false, description="Proposed method/API signature for proposed-change classification") String newSignature){
         Timer.Sample sample=metrics.startMcp();
         boolean error=false;
+        String outcome="COMPLETE";
         try {
             var result=new java.util.LinkedHashMap<String,Object>(
                     computeImpactAnalysis(contract,repository,oldSignature,newSignature));
@@ -864,10 +924,12 @@ public class CodeContextTools {
             result.putIfAbsent("provenance","CONTRACT_INDEX");
             result.putIfAbsent("truncated",false);
             result.putIfAbsent("results",List.of());
+            outcome=sanitizeOutcome(String.valueOf(result.get("coverage")));
             return result;
         }
-        catch(SecurityException e) { error=true; throw e; }
+        catch(SecurityException e) { error=true; outcome="ERROR"; throw e; }
         catch(Exception e) {
+            error=true; outcome="ERROR";
             error=true;
             var failed=new java.util.LinkedHashMap<String,Object>();
             failed.put("status","FAILED");
@@ -879,7 +941,27 @@ public class CodeContextTools {
             failed.put("results",List.of());
             return failed;
         }
-        finally { metrics.recordMcp(sample,error); }
+        finally { metrics.recordMcp(sample,error,"impact_analysis",outcome); }
+    }
+
+    private String coverageOf(String json) {
+        try {
+            var root=objectMapper.readTree(json);
+            String coverage=root.path("coverage").asText(root.path("status").asText("COMPLETE"));
+            return sanitizeOutcome(coverage);
+        } catch(Exception ignored) {
+            return "COMPLETE";
+        }
+    }
+
+    private static String sanitizeOutcome(String coverage) {
+        if(coverage==null||coverage.isBlank())return "COMPLETE";
+        String normalized=coverage.trim().toUpperCase(java.util.Locale.ROOT);
+        if(normalized.contains("ERROR")||normalized.contains("FAIL"))return "FAILED";
+        if(normalized.contains("PARTIAL")||normalized.contains("INCOMPLETE"))return "PARTIAL";
+        if(normalized.contains("UNAVAILABLE")||normalized.contains("NOT_INDEXED"))return "UNAVAILABLE";
+        if(normalized.contains("NO_MATCH"))return "NO_MATCHES";
+        return "COMPLETE";
     }
 
     private java.util.Map<String,Object> computeImpactAnalysis(String contract,String repository){

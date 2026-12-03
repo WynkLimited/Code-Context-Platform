@@ -63,4 +63,11 @@ spec:
         - {name: repos, persistentVolumeClaim: {claimName: repositories}}
         - {name: zoekt, persistentVolumeClaim: {claimName: zoekt-data}}
         - {name: scip-inbox, persistentVolumeClaim: {claimName: scip-inbox}}
-        - {name: scip-outbox, emptyDir: {}}
+        - {name: scip-outbox, persistentVolumeClaim: {claimName: scip-outbox}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: code-context, namespace: code-context}
+spec:
+  maxUnavailable: 0
+  selector: {matchLabels: {app: code-context}}

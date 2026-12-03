@@ -1,7 +1,9 @@
 package com.wynk.codecontext.index;
 
 import com.wynk.codecontext.model.RepositoryRecord;
+import com.wynk.codecontext.ops.PlatformMetrics;
 import com.wynk.codecontext.search.ZoektIndexer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -55,15 +57,26 @@ public class GenerationRetentionService {
     private final int days;
     private final int batch;
     private final GraphifyWorkspaceStore graphifyWorkspaces;
+    private final PlatformMetrics metrics;
 
     public GenerationRetentionService(JdbcTemplate jdbc, RepositoryIndexLeaseManager leases, ZoektIndexer zoekt,
                                       PlatformTransactionManager tx,
                                       @Value("${GENERATION_RETENTION_DAYS:30}") int days,
                                       @Value("${GENERATION_GC_BATCH_SIZE:10}") int batch,GraphifyWorkspaceStore graphifyWorkspaces) {
+        this(jdbc,leases,zoekt,tx,days,batch,graphifyWorkspaces,new PlatformMetrics(new SimpleMeterRegistry()));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GenerationRetentionService(JdbcTemplate jdbc, RepositoryIndexLeaseManager leases, ZoektIndexer zoekt,
+                                      PlatformTransactionManager tx,
+                                      @Value("${GENERATION_RETENTION_DAYS:30}") int days,
+                                      @Value("${GENERATION_GC_BATCH_SIZE:10}") int batch,GraphifyWorkspaceStore graphifyWorkspaces,
+                                      PlatformMetrics metrics) {
         if (days < 1 || batch < 1 || batch > 100) throw new IllegalArgumentException("invalid generation retention policy");
         this.jdbc=jdbc; this.leases=leases; this.zoekt=zoekt;
         this.transactions=new TransactionTemplate(tx); this.days=days; this.batch=batch;
         this.graphifyWorkspaces=graphifyWorkspaces;
+        this.metrics=metrics;
     }
 
     @Scheduled(fixedDelayString="${GENERATION_GC_POLL_MS:60000}", initialDelayString="${GENERATION_GC_POLL_MS:60000}")
@@ -122,8 +135,10 @@ public class GenerationRetentionService {
                 jdbc.update("UPDATE generation_cleanup_outbox SET state='DONE',error=NULL,updated_at=now() WHERE generation_id=?",item.generation);
             } catch(Exception failure) {
                 // A worker crash rolls back this transaction; removal is safe to repeat for the exact generation UUID.
+                Integer attempt=jdbc.queryForObject("SELECT attempt FROM generation_cleanup_outbox WHERE generation_id=?",Integer.class,item.generation);
                 jdbc.update("UPDATE generation_cleanup_outbox SET attempt=attempt+1,state=CASE WHEN attempt+1>=10 THEN 'FAILED' ELSE 'QUEUED' END,available_at=now()+interval '5 minutes',error=?,updated_at=now() WHERE generation_id=?",
                         failure.getClass().getSimpleName(),item.generation);
+                if(attempt!=null&&attempt+1>=10)metrics.cleanupFailed();
             }
             return true;
         }));
