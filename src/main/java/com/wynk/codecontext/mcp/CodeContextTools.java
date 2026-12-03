@@ -632,7 +632,9 @@ public class CodeContextTools {
                           AND g.repository_revision=t.repository_revision AND g.commit_sha=t.commit_sha
                           AND (g.published OR g.snapshot_ready) ORDER BY g.generation DESC LIMIT 1)
                       AND o.kind='HTTP_ROUTE' AND c.contract_type='REST' AND c.role='EXPORT'
-                      AND regexp_replace(c.canonical_key,'^rest:[A-Z]+:','')=o.destination
+                      -- Match path for both rest:<service>:<METHOD>:<path> and legacy rest:<METHOD>:<path>.
+                      AND right(c.canonical_key, length(o.destination)) = o.destination
+                      AND substr(c.canonical_key, length(c.canonical_key) - length(o.destination), 1) = ':'
                     ORDER BY c.canonical_key,c.file_path,c.line,c.id LIMIT 6
                 ) route
             ) static_routes ON true

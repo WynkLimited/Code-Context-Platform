@@ -25,6 +25,9 @@ class ContractExtractionCachePostgresIT {
         String user=System.getenv().getOrDefault("DATABASE_USER","code_context"),password=System.getenv().getOrDefault("DATABASE_PASSWORD","integration_test_password");
         var admin=new JdbcTemplate(new DriverManagerDataSource(url,user,password));
         assertTrue(admin.queryForObject("SELECT current_database()",String.class).endsWith("_test"));
+        admin.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public");
+        admin.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+        admin.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public");
         String schema="contract_cache_"+UUID.randomUUID().toString().replace("-","");admin.execute("CREATE SCHEMA "+schema);
         try {
             var ds=new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+schema+",public",user,password);

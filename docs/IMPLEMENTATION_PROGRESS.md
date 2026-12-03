@@ -1,5 +1,20 @@
 # Development progress
 
+## Phase 1–2 CI defect closure — December 3, 2026 (post-5e320aa)
+
+**Production decision: still NO-GO for both phases until hosted postgres-integration is green on the follow-up SHA.**
+
+| Record | Current evidence |
+| --- | --- |
+| Branch | `codex/production-context-evolution` |
+| Prior hosted SHA | `5e320aa2e7f96105e915a82c8d8c1bd17693d2b1` — CI [47092341186](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47092341186) **failed**. Unit **396**/0/0/0; SCIP producer E2E OK; postgres-integration **21** tests: **2 fail / 6 error**. |
+| Verified fixed on `5e320aa` | `ApplicationReplicaConsistencyPostgresIT` **2/2 green** (lease contend restore worked). Isolated MCP default `publishedBeacon` assert at L1269 **passed** (TEXT isolation worked); test advanced to a later assert. |
+| Remaining concrete failures on `5e320aa` | (1) `SharedLibraryImpactPostgresIT` L1483 — `incident_context` `staticRouteCandidates` empty/mismatch: matcher still used legacy `regexp_replace(... '^rest:[A-Z]+:')` against service-scoped `rest:<service>:<METHOD>:<path>` keys. (2) V29 `gin_trgm_ops` missing when `pg_trgm` was created earlier in another schema — cascaded to `ProductionDatabaseLeastPrivilegeIT`, `ContractExtractionCachePostgresIT`, `RepositoryLeaseProcessPostgresIT`, `GraphifyPostgresIT` (6 errors). (3) `MavenRemoteModelIT` parent POM resolve failed once in hosted CI (transient/network); **passed locally** against Maven Central on the fix tree. |
+| Fixes in this follow-up | `CodeContextTools` path match for current+legacy REST keys; V29 resolves opclass via extension schema; admin/IT/bootstrap provision `pg_trgm` in `public`; k8s init gains `pg_trgm`. |
+| Local regression | Unit **396**/0/0/0 (Temurin 21.0.13.1). Targeted PG ITs on disposable `pgvector:0.8.1-pg17`: LeastPrivilege + ContractExtractionCache + RepositoryLease + GenerationRetention + MavenRemoteModel **5/5**. |
+| Phase acceptance | Phase 1 **NO-GO**. Phase 2 **NO-GO**. Phase 3+ not started. |
+| Exact next action | Push follow-up SHA; dispatch `ci.yml`; require green unit + PG17/Zoekt + SCIP E2E + auth MCP before Phase 1/2 complete. |
+
 ## Phase 1–2 CI defect closure — December 3, 2026 (verification)
 
 **Production decision: still NO-GO for both phases until hosted postgres-integration gates are green on the fix SHA.**

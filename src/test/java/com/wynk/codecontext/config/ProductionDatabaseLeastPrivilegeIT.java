@@ -32,8 +32,9 @@ class ProductionDatabaseLeastPrivilegeIT {
             if (!database.endsWith("_test")) {
                 throw new IllegalStateException("Refusing to create test roles outside a *_test database: " + database);
             }
-            statement.execute("CREATE EXTENSION IF NOT EXISTS vector");
-            statement.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto");
+            statement.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public");
+            statement.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+            statement.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public");
             statement.execute("CREATE ROLE " + role + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '" + password + "'");
             statement.execute("GRANT CONNECT ON DATABASE " + database + " TO " + role);
             statement.execute("CREATE SCHEMA " + schema + " AUTHORIZATION " + role);
