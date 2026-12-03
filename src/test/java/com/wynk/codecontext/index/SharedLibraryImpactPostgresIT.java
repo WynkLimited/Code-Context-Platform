@@ -540,6 +540,8 @@ WHERE cp.repository_id=? AND d.group_id='org.acme' AND d.artifact_id='common-lib
         try (Git source = Git.open(providerSource.toFile())) { commit(source,"exercise failed indexing publication boundary"); }
         doThrow(new java.io.IOException("integration failure before publication"))
                 .when(zoektIndexer).index(any(RepositoryRecord.class),any(Path.class),any(UUID.class));
+        doThrow(new java.io.IOException("integration failure before publication"))
+                .when(zoektIndexer).index(any(RepositoryRecord.class),any(Path.class),any(UUID.class),anyString());
         String failedCommit;
         try (Git source = Git.open(providerSource.toFile())) { failedCommit=source.getRepository().resolve("HEAD").name(); }
         UUID failedJob=indexing.enqueue("Fixture","common-library",failedCommit,"failure-boundary-"+failedCommit);
@@ -557,7 +559,8 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
 
         // Recover the same SHA after failed candidates: commit equality cannot establish publication.
         assertNull(jdbc.queryForObject("SELECT generation_id FROM index_jobs WHERE id=?",UUID.class,failedJob));
-        org.mockito.Mockito.doCallRealMethod().when(zoektIndexer).index(any(RepositoryRecord.class),any(Path.class),any(UUID.class));
+        doCallRealMethod().when(zoektIndexer).index(any(RepositoryRecord.class),any(Path.class),any(UUID.class));
+        doCallRealMethod().when(zoektIndexer).index(any(RepositoryRecord.class),any(Path.class),any(UUID.class),anyString());
         indexAndAwait("common-library","manual-successful-retry-"+UUID.randomUUID());
         var recovered=contractIndexes.published(provider).orElseThrow();
         assertEquals(failedCommit,recovered.index().commit());assertNotEquals(lastPublished,recovered.generationId());
