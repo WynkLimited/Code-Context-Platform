@@ -11,7 +11,10 @@ import com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.Ca
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -53,6 +56,9 @@ import static org.mockito.Mockito.doThrow;
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @org.springframework.test.context.TestExecutionListeners(listeners=SharedLibraryImpactPostgresIT.SchemaHandoff.class,
         mergeMode=org.springframework.test.context.TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
+// @BeforeEach clears the catalog; keep the real indexing+impact scenario last so SchemaHandoff
+// retains repository, semantic and impact rows for the CI logical backup/restore drill.
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SharedLibraryImpactPostgresIT {
     private static final String FIXTURE=UUID.randomUUID().toString().replace("-","");
     private static final String SCHEMA="shared_impact_"+FIXTURE;
@@ -124,6 +130,20 @@ class SharedLibraryImpactPostgresIT {
         // Spring listeners finish before handing the populated catalog to the restore drill.
         @Override public int getOrder(){return Integer.MIN_VALUE;}
         @Override public void afterTestClass(org.springframework.test.context.TestContext ignored)throws Exception {
+            String base=System.getenv().getOrDefault("DATABASE_URL","jdbc:postgresql://localhost:5432/code_context_test");
+            var jdbc=new JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                    base+(base.contains("?")?"&":"?")+"currentSchema="+SCHEMA+",public",
+                    System.getenv().getOrDefault("DATABASE_USER","code_context"),
+                    System.getenv().getOrDefault("DATABASE_PASSWORD","integration_test_password")));
+            Boolean populated=jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM repositories)
+                       AND EXISTS(SELECT 1 FROM semantic_call_edges)
+                       AND EXISTS(SELECT 1 FROM cross_repo_impact_analyses)
+                    """,Boolean.class);
+            if(!Boolean.TRUE.equals(populated)){
+                throw new IllegalStateException(
+                        "acceptance schema "+SCHEMA+" must retain real repository, semantic and impact data for the restore drill");
+            }
             Files.writeString(Path.of("target/postgres-acceptance-schema.txt"),SCHEMA+"\n");
         }
     }
@@ -165,6 +185,7 @@ class SharedLibraryImpactPostgresIT {
     }
 
     @Test
+    @Order(Integer.MAX_VALUE)
     void indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp() throws Exception {
         assertEquals(0, flyway.migrate().migrationsExecuted, "restarting against an existing migrated database must be a no-op");
         assertEquals("30", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));

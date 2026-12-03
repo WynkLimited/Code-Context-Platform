@@ -1,5 +1,22 @@
 # Development progress
 
+## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
+
+**Production decision: still NO-GO until the new hosted SHA completes all mandatory gates (including restore + previously skipped report verifications).**
+
+| Record | Current evidence |
+| --- | --- |
+| Branch | `codex/production-context-evolution` |
+| Prior hosted SHA | `80a2aa9` — CI [47163225638](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47163225638) **failed** after postgres-integration turned green. |
+| What cleared on `80a2aa9`/`ad2f8a0` | Unit **396**/0/0/0; SCIP E2E OK; SharedLibraryImpactPostgresIT **7/7**; LeastPrivilege/Graphify/lease/replica ITs green. |
+| Remaining blocker on `80a2aa9` | `Verify PostgreSQL logical backup and restore`: `drill requires populated acceptance repository, semantic and impact data`. Schema file was written (`shared_impact_4ab61a02…`) but the last IT method was Phase-1 `coalescesByBuildIntent…`, which `@BeforeEach` isolation left without `semantic_call_edges` / `cross_repo_impact_analyses`. Subsequent report gates were skipped, not passed. |
+| Root cause | Acceptance handoff depended on whichever test ran last; Phase 1–2 added later methods that do not retain the restore-drill corpus. |
+| Fix | Order the real indexing+impact scenario last (`@Order(MAX)`); SchemaHandoff now refuses to publish the schema file unless repositories + semantic edges + impact analyses exist (real path data, no synthetic inserts). |
+| Safety checks | REST path match remains path-suffix based (ambiguous methods/services sharing a route stay candidates; `/api/marker` does not match `/marker`). V29 not on `origin/main`; branch-only checksum change retained. Lease claim still reaches `tryAcquire` with FIFO `available_at` (replica IT green on prior SHA). |
+| Local regression | Unit **396**/0/0/0; backup/restore script tests **6**/0. Full SharedLibrary+restore drill deferred to hosted CI (requires Zoekt/Ollama service stack). |
+| Phase acceptance | Phase 1 **NO-GO** pending full hosted green. Phase 2 **NO-GO**. Phase 3+ not started. |
+| Exact next action | Push fix SHA; single `ci.yml` dispatch; require green unit + PG17/Zoekt IT + SCIP E2E + auth MCP + logical restore + all report gates. |
+
 ## Phase 1–2 CI defect closure — December 3, 2026 (post-5e320aa)
 
 **Production decision: still NO-GO for both phases until hosted postgres-integration is green on the follow-up SHA.**
