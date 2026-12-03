@@ -18,7 +18,9 @@
 | Phase 1 acceptance | **GO** (hosted mandatory gates) |
 | Phase 2 acceptance | **GO** (hosted mandatory gates) |
 | Phase 3 progress | CCP-09/10 `e3bdfb0` hosted CI [47174195752](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47174195752) **failed**: `neighbors` mixed-graph `SELECT DISTINCT … ORDER BY cr.owner` invalid under Postgres. Fix: order by select-list ordinals only. CCP-11/12/13 + CCP-15/17 local work staged with that fix. |
-| Exact next action | Push fix+Phase3/4 implementable SHA; one hosted CI; then record external blockers (CCP-14/16/18–22/24/25). |
+| Follow-up SHA | `31870f75379429f768177895a2d72bceb784e460` — mixed-graph SQL fix + CCP-11–13/15/17 implementables |
+| Hosted CI (follow-up) | [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) in progress |
+| Exact next action | Verify 31870f7 mandatory gates; record Phase 4–5 external blockers. |
 
 ## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
 
