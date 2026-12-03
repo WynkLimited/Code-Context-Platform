@@ -2197,18 +2197,20 @@ FROM semantic_call_sites WHERE id=?
     }
 
     private UUID awaitLateScipGeneration(UUID repository,String commit,String previousDigest)throws Exception {
-        int jobsBefore=jdbc.queryForObject("""
-            SELECT count(*) FROM index_jobs WHERE repository_id=? AND commit_sha=?
-            """,Integer.class,repository,commit);
-        scipGeneration.pollLateArtifacts();
+        // Wait for the fingerprint-keyed scip-late: job itself. Counting all jobs for the commit after
+        // fulfillScipViaProducer races the @Scheduled pollLateArtifacts path, which can enqueue (and
+        // even finish) before the baseline snapshot and then make jobs.size()>jobsBefore impossible.
         long deadline=System.nanoTime()+java.time.Duration.ofMinutes(3).toNanos();
         UUID lateJob=null;
         while(System.nanoTime()<deadline) {
-            var jobs=jdbc.query("""
-                SELECT id FROM index_jobs WHERE repository_id=? AND commit_sha=?
-                ORDER BY created_at DESC
+            scipGeneration.pollLateArtifacts();
+            var lateJobs=jdbc.query("""
+                SELECT id FROM index_jobs
+                 WHERE repository_id=? AND commit_sha=?
+                   AND idempotency_key LIKE 'scip-late:%'
+                 ORDER BY created_at DESC
                 """,(rs,n)->rs.getObject(1,UUID.class),repository,commit);
-            if(jobs.size()>jobsBefore){lateJob=jobs.getFirst();break;}
+            if(!lateJobs.isEmpty()){lateJob=lateJobs.getFirst();break;}
             Thread.sleep(100);
         }
         assertNotNull(lateJob,"late SCIP artifact must enqueue a reindex job");
