@@ -16,6 +16,7 @@ import com.wynk.codecontext.port.contract.source.JavaCallSiteAnalyzer;
 import com.wynk.codecontext.index.ConsumerContractIndexRefresher;
 import com.wynk.codecontext.ops.PlatformMetrics;
 import com.wynk.codecontext.query.GraphQueries;
+import com.wynk.codecontext.query.MixedGraphTraversal;
 import com.wynk.codecontext.query.SearchQueries;
 import com.wynk.codecontext.query.SymbolQueries;
 import io.micrometer.core.instrument.Timer;
@@ -40,6 +41,7 @@ public class CodeContextTools {
     private final ZoektSearchService search; private final RepositoryStore repos; private final JdbcTemplate jdbc; private final EmbeddingModel embeddings; private final GitRepositoryManager git; private final CodeContextProperties props;
     private final PostgresContractIndexStore contractIndexes; private final ContractCompatibilityEngine compatibility; private final CrossRepoImpactResolver impactResolver; private final JsonMapper objectMapper; private final ConsumerContractIndexRefresher contractRefresher;
     private final SymbolQueries symbols; private final GraphQueries graph; private final SearchQueries searches;
+    private final MixedGraphTraversal mixedGraph;
     @org.springframework.beans.factory.annotation.Value("${code-context.oasdiff-executable:}")
     private String oasdiffExecutable;
     @org.springframework.beans.factory.annotation.Value("${code-context.oasdiff-sha256:}")
@@ -64,6 +66,7 @@ public class CodeContextTools {
     @Autowired
     public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches){
         search=s;repos=r;jdbc=j;embeddings=e;git=g;props=p;this.contractIndexes=contractIndexes;this.compatibility=compatibility;this.impactResolver=impactResolver;this.objectMapper=objectMapper;this.contractRefresher=contractRefresher;this.metrics=metrics;this.symbols=symbols;this.graph=graph;this.searches=searches;
+        this.mixedGraph=j==null?null:new MixedGraphTraversal(j);
     }
     private String team(){return String.valueOf(SecurityContextHolder.getContext().getAuthentication().getPrincipal());}
     private RepositoryRecord allowed(String key){String[] p=key.split("/",2);if(p.length!=2)throw new IllegalArgumentException("repository must be owner/name");return repos.find(p[0],p[1]).filter(r->repos.findAccessible(team()).stream().anyMatch(x->x.id().equals(r.id()))).orElseThrow(()->new SecurityException("repository not found or access denied"));}
@@ -205,22 +208,39 @@ public class CodeContextTools {
         finally { metrics.recordMcp(sample,error); }
     }
 
-    @Tool(description="Return structural and compiler-resolved neighbors at the indexed default branch or an exact commit.")
+    @Tool(description="Return bounded mixed-graph neighbors (structural, semantic and contract edges) at the indexed default branch or an exact commit.")
     public String neighbors(String repository,String symbol,
-            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit) throws Exception {
+            @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
+            @ToolParam(required=false,description="OUTBOUND, INBOUND or BOTH; defaults to OUTBOUND") String direction,
+            @ToolParam(required=false,description="Traversal hops from 1 to 3; defaults to 1") Integer hops) throws Exception {
         var repo=allowed(repository);
         var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.SYMBOLS).orElse(null);
         if(revision==null)return objectMapper.writeValueAsString(ToolResponses.unavailable(repo.key(),"NOT_INDEXED"));
-        var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> java.util.Map.of(
-                "rows",graph.neighborRows(repo,revision.generation(),symbol),
-                "precise",symbols.scipEvidence(revision.generation(),symbol,false)));
+        int hopLimit=hops==null?1:hops;
+        var dir=MixedGraphTraversal.parseDirection(direction);
+        var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> {
+            var mixed=mixedGraph.traverse(team(),repo.id(),revision.generation(),revision.commit(),symbol,dir,hopLimit);
+            return java.util.Map.of(
+                    "rows",graph.neighborRows(repo,revision.generation(),symbol),
+                    "precise",symbols.scipEvidence(revision.generation(),symbol,false),
+                    "mixed",mixedGraph.toPayload(mixed));
+        });
         @SuppressWarnings("unchecked")
         var rows=(List<java.util.Map<String,Object>>)queryResult.get("rows");
+        @SuppressWarnings("unchecked")
+        var mixed=(java.util.Map<String,Object>)queryResult.get("mixed");
         var legacy=new java.util.LinkedHashMap<String,Object>();
         legacy.put("precise",queryResult.get("precise"));
+        legacy.put("mixedGraph",mixed);
+        legacy.put("direction",mixed.get("direction"));
+        legacy.put("hops",mixed.get("hops"));
+        legacy.put("completeness",mixed.get("completeness"));
+        String status=rows.isEmpty()&&"NO_MATCHES".equals(String.valueOf(mixed.get("completeness")))
+                ?"NO_MATCHES":"SYMBOLS_READY";
+        String provenance=Boolean.TRUE.equals(mixed.get("truncated"))||Boolean.TRUE.equals(mixed.get("depthBoundReached"))
+                ?"GRAPH_AND_SCIP_PARTIAL":"GRAPH_AND_SCIP";
         return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(legacy,repo.key(),revision,
-                rows.isEmpty()?"NO_MATCHES":"SYMBOLS_READY","GRAPH_AND_SCIP",
-                ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
+                status,provenance,ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
     }
 
     public String semantic_search(String query,String repository,Integer limit) throws Exception {
@@ -654,6 +674,13 @@ public class CodeContextTools {
             var routes=raw==null?List.<tools.jackson.databind.JsonNode>of():objectMapper.readTree(raw).valueStream().toList();
             observation.put("staticRouteCandidates",routes.subList(0,Math.min(5,routes.size())));
             observation.put("staticRoutesTruncated",routes.size()>5);
+            boolean http="HTTP_ROUTE".equals(String.valueOf(observation.get("kind")));
+            boolean hasStatic=!routes.isEmpty();
+            observation.put("edgeReconciliation",
+                    hasStatic&&http?"CONFIRMED_STATIC_AND_OBSERVED"
+                            :hasStatic?"STATIC_CANDIDATES_WITH_SERVICE_OBSERVATION"
+                            :http?"OBSERVED_ONLY"
+                            :"OBSERVED_SERVICE_LEVEL");
         }
         result.put("runtimeObservations",observationPage);
         result.put("runtimeCoverage",observations.isEmpty()?"NO_AUTHORIZED_OBSERVATIONS_IN_WINDOW":"OBSERVED_SERVICE_LEVEL");
@@ -664,10 +691,21 @@ public class CodeContextTools {
         if(results.size()>1) {
             var candidate=results.getFirst();
             var prior=results.stream().skip(1).filter(row->!row.get("commit").equals(candidate.get("commit"))).findFirst();
-            if(prior.isPresent()&&prior.get().get("generation") instanceof UUID before&&candidate.get("generation") instanceof UUID after)
-                result.put("recentDeploymentContractChanges",contractDiff(repo,
-                        new RepositoryStore.GenerationRevision(before,(String)prior.get().get("commit")),
-                        new RepositoryStore.GenerationRevision(after,(String)candidate.get("commit")),0));
+            if(prior.isPresent()) {
+                var earlier=prior.get();
+                boolean attested=earlier.get("generation") instanceof UUID
+                        && "READY".equals(String.valueOf(earlier.get("snapshotStatus")));
+                var attestedRevision=new java.util.LinkedHashMap<String,Object>();
+                attestedRevision.put("commit",earlier.get("commit"));
+                attestedRevision.put("status",attested?"ATTESTED_INDEXED_REVISION":"UNATTESTED");
+                attestedRevision.put("generation",earlier.get("generation")==null?null:earlier.get("generation").toString());
+                attestedRevision.put("endedAt",earlier.get("ended_at")==null?null:String.valueOf(earlier.get("ended_at")));
+                result.put("earlierAttestedRevision",attestedRevision);
+                if(attested&&candidate.get("generation") instanceof UUID after)
+                    result.put("recentDeploymentContractChanges",contractDiff(repo,
+                            new RepositoryStore.GenerationRevision((UUID)earlier.get("generation"),(String)earlier.get("commit")),
+                            new RepositoryStore.GenerationRevision(after,(String)candidate.get("commit")),0));
+            }
         }
         return result;
     }

@@ -1,21 +1,28 @@
 # Development progress
 
-## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
+## Phase 1–2 hosted acceptance green — December 3, 2026 (late)
 
-**Production decision: still NO-GO until the new hosted SHA completes all mandatory gates (including restore + previously skipped report verifications).**
+**Development complete for Phase 1–2 executable scope. Acceptance verification: GO for mandatory hosted gates on this SHA. Production readiness: still NO-GO** (staging/operator/external CCP-14/20/24/25 evidence outstanding).
 
 | Record | Current evidence |
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
-| Prior hosted SHA | `80a2aa9` — CI [47163225638](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47163225638) **failed** after postgres-integration turned green. |
-| What cleared on `80a2aa9`/`ad2f8a0` | Unit **396**/0/0/0; SCIP E2E OK; SharedLibraryImpactPostgresIT **7/7**; LeastPrivilege/Graphify/lease/replica ITs green. |
-| Remaining blocker on `80a2aa9` | `Verify PostgreSQL logical backup and restore`: `drill requires populated acceptance repository, semantic and impact data`. Schema file was written (`shared_impact_4ab61a02…`) but the last IT method was Phase-1 `coalescesByBuildIntent…`, which `@BeforeEach` isolation left without `semantic_call_edges` / `cross_repo_impact_analyses`. Subsequent report gates were skipped, not passed. |
-| Root cause | Acceptance handoff depended on whichever test ran last; Phase 1–2 added later methods that do not retain the restore-drill corpus. |
-| Fix | Order the real indexing+impact scenario last (`@Order(MAX)`); SchemaHandoff now refuses to publish the schema file unless repositories + semantic edges + impact analyses exist (real path data, no synthetic inserts). |
-| Safety checks | REST path match remains path-suffix based (ambiguous methods/services sharing a route stay candidates; `/api/marker` does not match `/marker`). V29 not on `origin/main`; branch-only checksum change retained. Lease claim still reaches `tryAcquire` with FIFO `available_at` (replica IT green on prior SHA). |
-| Local regression | Unit **396**/0/0/0; backup/restore script tests **6**/0. Full SharedLibrary+restore drill deferred to hosted CI (requires Zoekt/Ollama service stack). |
-| Phase acceptance | Phase 1 **NO-GO** pending full hosted green. Phase 2 **NO-GO**. Phase 3+ not started. |
-| Exact next action | Push fix SHA; single `ci.yml` dispatch; require green unit + PG17/Zoekt IT + SCIP E2E + auth MCP + logical restore + all report gates. |
+| Verified SHA | `576ca605cd33ae4c028a5159d956b11ed732baa6` |
+| Hosted CI | [47169920932](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47169920932) **success** |
+| Unit | **396** pass / 0 fail / 0 error / 0 skip |
+| Postgres-integration | **21** pass / 0 fail / 0 error / 0 skip (SharedLibrary 7/7, LeastPrivilege, Graphify 3, retention, contract cache, lease JVM, replica, Maven remote, onboarding, lifecycle, refresh, GitHub App) |
+| SCIP E2E | OK (workflow step success) |
+| Logical backup/restore | **PASS** — populated acceptance schema `shared_impact_e7504cfc943b4ddf9e34221c5b9bc626` fingerprinted |
+| Report gates | All post-IT verify steps success (acceptance, least-privilege, Graphify, retention, contract cache, lease, replica, Maven, onboarding, lifecycle, refresh, GitHub App) |
+| Handoff safety | Retained: `@Order(MAX)` on real impact corpus + SchemaHandoff refuses empty repos/semantic/impact. New unannotated ITs default to `MAX/2` and run before corpus; empty handoff fails the class (not silent). |
+| Phase 1 acceptance | **GO** (hosted mandatory gates) |
+| Phase 2 acceptance | **GO** (hosted mandatory gates) |
+| Phase 3 progress | CCP-09: `MixedGraphTraversal` + `neighbors` direction/hops/completeness (structural+semantic+contract, ACL per hop). CCP-10: HTTP_ROUTE path persistence from span labels; `edgeReconciliation` + `earlierAttestedRevision` on `incident_context`. |
+| Exact next action | Unit verify CCP-09/10; push; hosted CI; continue CCP-11+. |
+
+## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
+
+**Superseded by green CI on `576ca60`.** Prior failure mode: last IT left empty impact corpus for restore drill; fixed by ordered corpus + SchemaHandoff population guard.
 
 ## Phase 1–2 CI defect closure — December 3, 2026 (post-5e320aa)
 

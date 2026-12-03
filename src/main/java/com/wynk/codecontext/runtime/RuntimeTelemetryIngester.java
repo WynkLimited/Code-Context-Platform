@@ -154,14 +154,33 @@ public class RuntimeTelemetryIngester {
         Map<String, Object> destinationRow = deployments.stream().filter(d -> destination.equals(d.get("id"))).findFirst().orElseThrow();
         if (!sourceRow.get("environment").equals(destinationRow.get("environment")))
             throw new IOException("cross-environment observation rejected");
+        String route = httpRouteDestination(labels);
+        String kind = route == null ? "SERVICE" : "HTTP_ROUTE";
+        String destinationPath = route == null ? "" : route;
         int changed = jdbc.update("""
             INSERT INTO runtime_observations(id,source_deployment,destination_deployment,kind,destination,
               window_start,window_end,event_count,evidence_key)
-            VALUES(?,?,?,'SERVICE','',?,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT DO NOTHING
-            """, observationId, source, destination, Timestamp.from(windowStart), Timestamp.from(windowEnd), count,
+            """, observationId, source, destination, kind, destinationPath,
+                Timestamp.from(windowStart), Timestamp.from(windowEnd), count,
                 "otel-service-graph:" + seriesKey);
         return changed;
+    }
+
+    /** Prefer an HTTP path from span/http labels; otherwise remain service-level. */
+    static String httpRouteDestination(JsonNode labels) {
+        for (String key : List.of("http_route", "http_target", "span_name")) {
+            String raw = labels.path(key).asText("").strip();
+            if (raw.isEmpty()) continue;
+            int slash = raw.indexOf('/');
+            if (slash < 0) continue;
+            String path = raw.substring(slash).strip();
+            int space = path.indexOf(' ');
+            if (space > 0) path = path.substring(0, space);
+            if (path.matches("/[A-Za-z0-9_./{}:-]*")) return path;
+        }
+        return null;
     }
 
     private JsonNode query(Instant start, Instant end) throws Exception {
