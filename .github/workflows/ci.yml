@@ -207,14 +207,16 @@ jobs:
                       "indexesKotlinProviderPersistsAbiAndReturnsExactCrossLanguageImpactThroughMcp",
                       "demotesAmbiguousRestProvidersAndResolvesWhenOneProviderRemains",
                       "updatesRepositoryIdentityBranchUrlAndOwnershipAndReturnsOnlyCurrentSourceThroughHttpMcp",
-                      "servesAnIsolatedCommitThroughAuthenticatedMcpWithoutChangingDefaultPublication"}
+                      "servesAnIsolatedCommitThroughAuthenticatedMcpWithoutChangingDefaultPublication",
+                      "coalescesByBuildIntentAndKeepsForceRebuildDistinct",
+                      "publishesTextEarlyWhileLaterAnalysisContinuesAndRetainsPriorSha"}
           if len(cases) != len(expected) or passed != len(expected) or {case.get("name") for case in cases} != expected or failures != 0 or errors != 0 or skipped != 0:
               print(f"Acceptance gate failed: tests={len(cases)} passed={passed} failures={failures} errors={errors} skipped={skipped}", file=sys.stderr)
               sys.exit(1)
           summary = ("## PostgreSQL acceptance: PASS\n\n"
                      f"`SharedLibraryImpactPostgresIT`: {passed} passed, {failures} failures, "
                      f"{errors} errors, {skipped} skipped "
-                     f"(Java Money provider + Kotlin Amount provider + REST ambiguity + repository lifecycle + isolated commit MCP).\n\n"
+                     f"(Java/Kotlin impact + REST ambiguity + lifecycle + isolated MCP + intent coalesce + early text).\n\n"
                      f"Branch: `{os.environ['GITHUB_REF_NAME']}`  \nCommit: `{os.environ['GITHUB_SHA']}`\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(summary)

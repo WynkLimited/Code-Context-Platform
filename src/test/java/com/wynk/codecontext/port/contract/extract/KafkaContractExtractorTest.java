@@ -19,6 +19,20 @@ class KafkaContractExtractorTest {
     Path root;
 
     @Test
+    void bindsKafkaEnvironmentFromSourceBackedProperties() throws Exception {
+        Files.createDirectories(root.resolve("src/main/resources"));
+        Files.writeString(root.resolve("src/main/resources/application.properties"), """
+                kafka.environment=staging
+                mp.messaging.outgoing.campaigns.topic=campaign-events
+                """);
+        var exports = new KafkaContractExtractor().extractExports(new RepositoryContext("o", "r", "a".repeat(40), "main", root));
+        assertEquals(Set.of("kafka:staging:campaign-events"),
+                exports.stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Boolean.TRUE, exports.getFirst().metadata().get("environmentResolved"));
+        assertEquals("staging", exports.getFirst().metadata().get("environment"));
+    }
+
+    @Test
     void extractsSmallRyeAndSpringProducerConsumerTopics() throws Exception {
         Files.createDirectories(root.resolve("src/main/resources"));
         Files.createDirectories(root.resolve("schemas"));

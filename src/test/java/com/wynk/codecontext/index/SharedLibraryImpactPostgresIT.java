@@ -39,7 +39,10 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 
 /** Real PostgreSQL, Zoekt, and Ollama acceptance test. */
@@ -752,6 +755,87 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
             var rejected=tool("read_file",Map.of("repository",repository,"path",path));
             assertTrue(rejected.path("result").path("isError").asBoolean()||rejected.path("error").isObject(),"revoked/disabled repository must reject HTTP MCP read_file");
             assertFalse(rejected.toString().contains("charlie"));
+        }
+    }
+
+    @Test
+    void publishesTextEarlyWhileLaterAnalysisContinuesAndRetainsPriorSha() throws Exception {
+        Path source = ROOT.resolve("git-sources/early-text-service");
+        createGitRepository(source, Map.of(
+                "pom.xml", pom("1.0", null),
+                "src/main/java/app/Beacon.java",
+                "package app; class Beacon { String value() { return \"priorBeaconVisible\"; } }\n",
+                "src/main/resources/application.properties",
+                "kafka.environment=staging\nspring.application.name=early-text-service\n"));
+        onboard("early-text-service", source, "SERVICE");
+        indexAndAwait("early-text-service");
+        UUID repository = repositories.id("Fixture", "early-text-service");
+        String priorSha = repositories.currentCommit(repository).orElseThrow();
+        UUID priorGeneration = repositories.currentGeneration(repository).orElseThrow();
+
+        var holdEmbeddings = new java.util.concurrent.CountDownLatch(1);
+        doAnswer(invocation -> {
+            assertTrue(holdEmbeddings.await(45, java.util.concurrent.TimeUnit.SECONDS),
+                    "embedding hold released before early-text assertions finished");
+            return invocation.callRealMethod();
+        }).when(embeddingModel).embed(anyString());
+        try {
+            Files.writeString(source.resolve("src/main/java/app/Beacon.java"),
+                    "package app; class Beacon { String value() { return \"nextBeaconVisible\"; } }\n");
+            try (Git git = Git.open(source.toFile())) { commit(git, "early text next beacon"); }
+            String nextSha;
+            try (Git git = Git.open(source.toFile())) { nextSha = git.getRepository().resolve("HEAD").name(); }
+            assertNotEquals(priorSha, nextSha);
+            UUID job = indexing.enqueue("Fixture", "early-text-service", nextSha, "early-text:"+UUID.randomUUID());
+            indexing.poll();
+
+            UUID textGeneration = null;
+            long deadline = System.nanoTime() + java.time.Duration.ofSeconds(90).toNanos();
+            while (System.nanoTime() < deadline) {
+                var rows = jdbc.queryForList("""
+                    SELECT id, text_ready, published FROM index_generations
+                    WHERE repository_id=? AND commit_sha=? ORDER BY generation DESC LIMIT 1
+                    """, repository, nextSha);
+                if (!rows.isEmpty() && Boolean.TRUE.equals(rows.getFirst().get("text_ready"))) {
+                    textGeneration = (UUID) rows.getFirst().get("id");
+                    assertFalse(Boolean.TRUE.equals(rows.getFirst().get("published")),
+                            "early-text window must be observed before COMPLETE publication");
+                    assertEquals("RUNNING", jdbc.queryForObject("SELECT state FROM index_jobs WHERE id=?", String.class, job));
+                    break;
+                }
+                Thread.sleep(100);
+            }
+            assertNotNull(textGeneration, "text_ready must publish before embeddings finish under the hold");
+
+            var mcp = new LifecycleMcp(API_KEY);
+            String key = "Fixture/early-text-service";
+            long searchDeadline = System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos();
+            JsonNode nextSearch;
+            do {
+                nextSearch = structuredToolPayload(mcp.tool("search", Map.of("repository", key, "query", "nextBeaconVisible", "commit", nextSha)));
+                if (nextSearch.toString().contains("nextBeaconVisible")) break;
+                Thread.sleep(250);
+            } while (System.nanoTime() < searchDeadline);
+            assertTrue(nextSearch.toString().contains("nextBeaconVisible"),
+                    "new text must be searchable at the text-ready commit while later analysis is held: " + nextSearch);
+            assertTrue(nextSearch.has("coverage") || nextSearch.path("results").isArray(), nextSearch.toString());
+
+            var priorSearch = structuredToolPayload(mcp.tool("search", Map.of("repository", key, "query", "priorBeaconVisible", "commit", priorSha)));
+            assertTrue(priorSearch.toString().contains("priorBeaconVisible"),
+                    "commit preceding the latest push must remain searchable: " + priorSearch);
+            assertEquals(priorSha, jdbc.queryForObject("SELECT commit_sha FROM index_generations WHERE id=?", String.class, priorGeneration));
+
+            var read = structuredToolPayload(mcp.tool("read", Map.of("repository", key, "path", "src/main/java/app/Beacon.java", "commit", nextSha)));
+            assertTrue(read.path("content").asText().contains("nextBeaconVisible"), read.toString());
+            assertTrue(read.has("coverage") && read.has("provenance"), read.toString());
+
+            holdEmbeddings.countDown();
+            awaitSucceeded(job, "early-text-service");
+            assertTrue(Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT published AND text_ready FROM index_generations WHERE id=?", Boolean.class, textGeneration)));
+        } finally {
+            holdEmbeddings.countDown();
+            doCallRealMethod().when(embeddingModel).embed(anyString());
         }
     }
 

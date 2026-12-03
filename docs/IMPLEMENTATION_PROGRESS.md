@@ -1,17 +1,29 @@
 # Development progress
 
+## Phase 1–2 hosted verification — December 3, 2026
+
+**Production decision: still NO-GO for both phases until postgres-integration gates complete on the verification SHA.**
+
+| Record | Current evidence |
+| --- | --- |
+| Branch | `codex/production-context-evolution` |
+| Implementation SHA | `44f471e78552e73c22be957ea0132c662688181f` (pushed) |
+| Verification follow-up | CI acceptance gate updated for new SL IT methods; added `publishesTextEarlyWhileLaterAnalysisContinuesAndRetainsPriorSha`. Dispatch of `ci.yml` on `44f471e` started as run [47077612934](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47077612934) (will fail the SL expected-set gate until follow-up SHA lands). Parallel PR run [47077052756](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47077052756). |
+| Local unit (follow-up) | **396 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1) including Kafka env binding case. Prior `44f471e` was 395. |
+| Remaining blockers | Local Docker unavailable. Hosted integration verdict pending follow-up SHA CI. CCP-09/10 out of scope. |
+| Exact next action | Push verification follow-up; dispatch CI; record green unit + SharedLibraryImpactPostgresIT + SCIP producer E2E before any phase-complete claim. |
+
 ## Phase 1–2 gap closure — December 3, 2026 (evening continuation)
 
 **Production decision: still NO-GO.** Phase 1–2 executable gaps implemented locally; phases are **not** marked complete while PostgreSQL/Zoekt acceptance and hosted CI remain outstanding.
 
 | Record | Current evidence |
 | --- | --- |
-| Branch | `codex/production-context-evolution` (uncommitted continuation atop `6d06f09`) |
-| Completed this session | **T1.2** `FileChunkIndexer` wired (duplicate index/copy removed). **T1.3** `ToolResponses`/`ToolDeadline` across canonical MCP tools. **T1.4** Zoekt wall **300 ms**, client read **400 ms**, per-tool `SET LOCAL statement_timeout` 250 ms. **T1.5** coalesce key uses real build intent (`:index`/rebuild/scip-late/…). **T2.1** `ScipSymbolRoles` + occurrence `roleNames`/`provenance`. **T2.2** Maven classpath SCIP producer fingerprints (host `mvn dependency:*` → isolated runner). **T2.3** `IndexRebuildScheduler` on stale `generation_manifest`. **T2.4** PR overlay uses `PublishedFileDelta` (RENAMED + merge-base stale exclusion). **T2.5** REST `rest:<service>:<METHOD>:<path>` + Kafka `kafka:<env>:<topic>` with unresolved `_`, identity round-trip, link rules that prevent distinct services from joining. |
-| Major code | `IndexingService`, `FileChunkIndexer`, `IndexRebuildScheduler`, `ToolResponses`, `ToolDeadline`, `CodeContextTools`, `SymbolQueries`, `ScipSymbolRoles`, `RestContractExtractor` 1.5.0, `KafkaContractExtractor` 1.2.0, `PostgresContractIndexStore`, `ConsumerContractIndexRefresher`, `MavenConsumerBridge`, `scip-outbox-producer.sh`, Zoekt 300 ms |
-| Tests | Full unit/regression excluding `*IT`: **395 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1). Extended `SharedLibraryImpactPostgresIT` (intent coalesce + rebuild + REST distinct-service + MCP envelope/PR overlay assertions) — **not executed** locally. |
-| Remaining blockers | Local Docker daemon unavailable; `gh` token invalid for workflow_dispatch. Hosted `-Ppostgres-integration verify` required for CCP-01/02/04/06/08 acceptance. CCP-09/10 still out of scope. |
-| Exact next action | Authenticate `gh`, commit+push this working tree, `workflow_dispatch` the postgres-integration workflow on the exact SHA; confirm SharedLibraryImpactPostgresIT + SCIP producer E2E green before any phase-complete claim. |
+| Branch | `codex/production-context-evolution` |
+| Completed this session | **T1.2** `FileChunkIndexer` wired. **T1.3** `ToolResponses`/`ToolDeadline`. **T1.4** Zoekt 300 ms / client 400 ms / tool SQL 250 ms. **T1.5** build-intent coalescing. **T2.1–T2.5** roles, Maven SCIP producer, rebuild scheduler, PR overlay, REST/Kafka identity. |
+| Tests | Unit **395/0/0/0**. PG ITs not run locally. |
+| Remaining blockers | Hosted `-Ppostgres-integration verify`. |
+| Exact next action | Dispatch CI on `44f471e` and close acceptance gaps. |
 
 ## Phase 1–2 implementation checkpoint — December 3, 2026 (afternoon)
 
