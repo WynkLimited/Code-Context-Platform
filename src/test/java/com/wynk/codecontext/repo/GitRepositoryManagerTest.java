@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -78,5 +79,24 @@ class GitRepositoryManagerTest {
         assertThrows(IllegalArgumentException.class,()->manager.verifyAccessAndBranch(source.toUri().toString(),"main"));
         assertThrows(IllegalArgumentException.class,()->manager.verifyAccessAndBranch(source.toUri().toString(),"../bad"));
         assertFalse(Files.exists(temp.resolve("mirrors")),"read-only discovery must not publish a mirror");
+    }
+
+    @Test void codeOwnersUsesLastMatchAndNestedPathPrecedence() {
+        String rules = """
+                * @fixture/global
+                [Owners]
+                /src/ @fixture/src
+                /src/main/java/ @fixture/runtime
+                !/src/main/java/secret/ @fixture/secret
+                """;
+        var nested = GitRepositoryManager.applyOwnershipRules("CODEOWNERS", "src/main/java/org/App.java", rules);
+        assertEquals("DECLARED_CODE_OWNERS", nested.status());
+        assertEquals("/src/main/java/", nested.pattern());
+        assertEquals(List.of("@fixture/runtime"), nested.owners());
+        assertEquals(1, nested.unsupportedRules());
+        var unmatched = GitRepositoryManager.applyOwnershipRules("CODEOWNERS", "docs/README.md", rules);
+        assertEquals("DECLARED_CODE_OWNERS", unmatched.status());
+        assertEquals("*", unmatched.pattern());
+        assertEquals(List.of("@fixture/global"), unmatched.owners());
     }
 }

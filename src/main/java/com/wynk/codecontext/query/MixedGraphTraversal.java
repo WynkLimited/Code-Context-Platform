@@ -221,7 +221,7 @@ public class MixedGraphTraversal {
                 JOIN team_repository_access a ON a.repository_id=cr.id AND a.team=?
                 WHERE p.role='EXPORT' AND p.contract_type IN ('REST','KAFKA','MAVEN')
                   AND (coalesce(p.symbol,'') ILIKE ? OR p.canonical_key ILIKE ? OR p.file_path ILIKE ?)
-                ORDER BY 3, 2, cr.owner, cr.name, c.file_path, c.line
+                ORDER BY 3, 2, 6, 9, 10
                 LIMIT 50
                 """, (rs, n) -> edge(rs), generationId, repositoryId, team, like, like, like);
     }
@@ -242,7 +242,7 @@ public class MixedGraphTraversal {
                 JOIN team_repository_access a ON a.repository_id=pr.id AND a.team=?
                 WHERE c.role='IMPORT' AND c.contract_type IN ('REST','KAFKA','MAVEN')
                   AND (coalesce(c.symbol,'') ILIKE ? OR c.canonical_key ILIKE ? OR c.file_path ILIKE ?)
-                ORDER BY 3, 2, pr.owner, pr.name, p.file_path, p.line
+                ORDER BY 3, 2, 6, 9, 10
                 LIMIT 50
                 """, (rs, n) -> edge(rs), generationId, repositoryId, team, like, like, like);
     }

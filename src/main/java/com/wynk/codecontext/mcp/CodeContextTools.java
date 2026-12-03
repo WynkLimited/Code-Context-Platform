@@ -15,8 +15,11 @@ import com.wynk.codecontext.port.contract.graph.MavenConsumerBridge;
 import com.wynk.codecontext.port.contract.source.JavaCallSiteAnalyzer;
 import com.wynk.codecontext.index.ConsumerContractIndexRefresher;
 import com.wynk.codecontext.ops.PlatformMetrics;
+import com.wynk.codecontext.query.ApplicableRulesResolver;
+import com.wynk.codecontext.query.ApprovedMetadataPolicy;
 import com.wynk.codecontext.query.GraphQueries;
 import com.wynk.codecontext.query.MixedGraphTraversal;
+import com.wynk.codecontext.query.RuleCatalogueStore;
 import com.wynk.codecontext.query.SearchQueries;
 import com.wynk.codecontext.query.SymbolQueries;
 import io.micrometer.core.instrument.Timer;
@@ -42,6 +45,9 @@ public class CodeContextTools {
     private final PostgresContractIndexStore contractIndexes; private final ContractCompatibilityEngine compatibility; private final CrossRepoImpactResolver impactResolver; private final JsonMapper objectMapper; private final ConsumerContractIndexRefresher contractRefresher;
     private final SymbolQueries symbols; private final GraphQueries graph; private final SearchQueries searches;
     private final MixedGraphTraversal mixedGraph;
+    private final ApplicableRulesResolver applicableRules;
+    private final ApprovedMetadataPolicy metadataPolicy;
+    private final RuleCatalogueStore ruleCatalogue;
     @org.springframework.beans.factory.annotation.Value("${code-context.oasdiff-executable:}")
     private String oasdiffExecutable;
     @org.springframework.beans.factory.annotation.Value("${code-context.oasdiff-sha256:}")
@@ -67,6 +73,9 @@ public class CodeContextTools {
     public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches){
         search=s;repos=r;jdbc=j;embeddings=e;git=g;props=p;this.contractIndexes=contractIndexes;this.compatibility=compatibility;this.impactResolver=impactResolver;this.objectMapper=objectMapper;this.contractRefresher=contractRefresher;this.metrics=metrics;this.symbols=symbols;this.graph=graph;this.searches=searches;
         this.mixedGraph=j==null?null:new MixedGraphTraversal(j);
+        this.applicableRules=g==null?null:new ApplicableRulesResolver(g);
+        this.metadataPolicy=new ApprovedMetadataPolicy();
+        this.ruleCatalogue=j==null?null:new RuleCatalogueStore(j);
     }
     private String team(){return String.valueOf(SecurityContextHolder.getContext().getAuthentication().getPrincipal());}
     private RepositoryRecord allowed(String key){String[] p=key.split("/",2);if(p.length!=2)throw new IllegalArgumentException("repository must be owner/name");return repos.find(p[0],p[1]).filter(r->repos.findAccessible(team()).stream().anyMatch(x->x.id().equals(r.id()))).orElseThrow(()->new SecurityException("repository not found or access denied"));}
@@ -279,16 +288,46 @@ public class CodeContextTools {
     }
 
 
-    @Tool(description="Return first-parent Git history or bounded file blame at an indexed revision.")
+    @Tool(description="Return first-parent Git history or bounded file/symbol blame at an indexed revision.")
     public java.util.Map<String,Object> history(String repository,
             @ToolParam(required=false,description="Exact Git commit SHA or full branch or tag ref") String commit,
             @ToolParam(required=false,description="Number of entries between 1 and 100") Integer limit,
             @ToolParam(required=false,description="File path for blame evidence") String path,
+            @ToolParam(required=false,description="Exact symbol identity to resolve to a file span before blame") String symbol,
             @ToolParam(required=false,description="First line to blame, defaults to 1") Integer startLine,
             @ToolParam(required=false,description="Last line to blame, defaults to the first line") Integer endLine) throws Exception {
         var repo=allowed(repository);
         var revision=repos.resolveGeneration(team(),repo.id(),commit,RepositoryStore.Capability.COMPLETE).orElse(null);
         if(revision==null)return ToolResponses.unavailable(repo.key(),"NOT_INDEXED");
+        if(symbol!=null&&path!=null)throw new IllegalArgumentException("select symbol or path");
+        if(symbol!=null) {
+            var resolved=symbols.definitionAt(revision.generation(),symbol);
+            if(resolved.isEmpty()) {
+                var missing=new java.util.LinkedHashMap<String,Object>();
+                missing.put("symbol",symbol);
+                missing.put("evidenceType","SYMBOL_HISTORY");
+                missing.put("status","SYMBOL_PATH_UNRESOLVED");
+                missing.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(null));
+                return ToolResponses.mergeEnvelope(missing,repo.key(),revision,"INCOMPLETE","SYMBOL_HISTORY",false,List.of());
+            }
+            var location=resolved.get();
+            path=location.path();
+            startLine=location.startLine();
+            endLine=location.endLine();
+            int start=startLine;
+            int end=Math.min(endLine,start+99);
+            var entries=git.blame(Path.of(repo.mirrorPath()),revision.commit(),path,start,end);
+            var legacy=new java.util.LinkedHashMap<String,Object>();
+            legacy.put("symbol",location.symbol());
+            legacy.put("path",path);
+            legacy.put("startLine",start);
+            legacy.put("endLine",end);
+            legacy.put("symbolEvidence",location.evidenceSource());
+            legacy.put("evidenceType","SYMBOL_HISTORY");
+            legacy.put("ownership",git.codeOwners(Path.of(repo.mirrorPath()),revision.commit(),path));
+            legacy.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(null));
+            return ToolResponses.mergeEnvelope(legacy,repo.key(),revision,"COMPLETE","SYMBOL_HISTORY",false,entries);
+        }
         if(path!=null) {
             int start=startLine==null?1:startLine;
             var entries=git.blame(Path.of(repo.mirrorPath()),revision.commit(),path,start,endLine==null?start:endLine);
@@ -296,6 +335,7 @@ public class CodeContextTools {
             legacy.put("path",path);
             legacy.put("evidenceType","GIT_BLAME");
             legacy.put("ownership",git.codeOwners(Path.of(repo.mirrorPath()),revision.commit(),path));
+            legacy.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(null));
             return ToolResponses.mergeEnvelope(legacy,repo.key(),revision,"COMPLETE","GIT_BLAME",false,entries);
         }
         int maximum=limit==null?20:Math.max(1,Math.min(100,limit));
@@ -307,6 +347,7 @@ public class CodeContextTools {
         var page=ToolResponses.page(entries,maximum);
         result.put("results",page);
         result.put("truncated",ToolResponses.truncated(entries,maximum));
+        result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(null));
         return ToolResponses.mergeEnvelope(result,repo.key(),revision,"COMPLETE","GIT_HISTORY",
                 ToolResponses.truncated(entries,maximum),page);
     }
@@ -528,6 +569,19 @@ public class CodeContextTools {
                 "unchanged",classified.stream().filter(row->"UNCHANGED".equals(row.get("change"))).count()));
         result.put("contracts",contractDiff(repo,baseline.get(),head,0));
         result.put("impact",impactAtRevisions(repo,baseline.get(),head,null,consumerCommits,1));
+        var ownership=new java.util.ArrayList<java.util.Map<String,Object>>();
+        for(String changedPath:paths) {
+            var owners=git.codeOwners(Path.of(repo.mirrorPath()),head.commit(),changedPath);
+            var row=new java.util.LinkedHashMap<String,Object>();
+            row.put("path",changedPath);
+            row.put("ownership",owners);
+            ownership.add(row);
+        }
+        result.put("ownership",ownership.subList(0,Math.min(100,ownership.size())));
+        result.put("ownershipTruncated",ownership.size()>100);
+        result.put("applicableRules",applicableRules.resolve(Path.of(repo.mirrorPath()),head.commit(),paths));
+        result.put("ruleCatalogueHints",ruleCatalogue==null?List.of():ruleCatalogue.hintsForPaths(paths));
+        result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(pullNumber));
         return result;
     }
 
@@ -688,6 +742,7 @@ public class CodeContextTools {
         result.put("coverage",results.isEmpty()?"INCOMPLETE":"RUNTIME_EVIDENCE");
         result.put("provenance","DEPLOYMENT_AND_RUNTIME_OBSERVATIONS");
         result.put("results",results);
+        result.put("providerMetadata",metadataPolicy.projectIncidentLinks(service));
         if(results.size()>1) {
             var candidate=results.getFirst();
             var prior=results.stream().skip(1).filter(row->!row.get("commit").equals(candidate.get("commit"))).findFirst();

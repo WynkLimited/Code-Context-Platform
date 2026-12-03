@@ -29,8 +29,19 @@ public class ProductionConfigurationCheck {
                         env.getProperty("KOTLIN_COMPILER_ISOLATION","required"));
                 if(!"required".equalsIgnoreCase(kotlinIsolation)&&!"docker".equalsIgnoreCase(kotlinIsolation))
                     throw new IllegalStateException("production kotlin-compiler-isolation must be required or docker; process is not OS-level isolation");
+                requireIsolationScriptPresent(env);
             }
         };
+    }
+
+    static void requireIsolationScriptPresent(Environment env) {
+        String configured=env.getProperty("CCP_ISOLATED_KOTLINC_SCRIPT",
+                System.getenv().getOrDefault("CCP_ISOLATED_KOTLINC_SCRIPT","scripts/ci/run-isolated-kotlinc.sh"));
+        var script=java.nio.file.Path.of(configured);
+        if(!java.nio.file.Files.isRegularFile(script))
+            throw new IllegalStateException("production kotlin isolation script is missing: "+configured);
+        if(!java.nio.file.Files.isExecutable(script))
+            throw new IllegalStateException("production kotlin isolation script is not executable: "+configured);
     }
 
     @Bean FlywayMigrationStrategy databaseRoleGuard(Environment env) {

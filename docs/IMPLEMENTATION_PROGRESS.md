@@ -17,8 +17,8 @@
 | Handoff safety | Retained: `@Order(MAX)` on real impact corpus + SchemaHandoff refuses empty repos/semantic/impact. New unannotated ITs default to `MAX/2` and run before corpus; empty handoff fails the class (not silent). |
 | Phase 1 acceptance | **GO** (hosted mandatory gates) |
 | Phase 2 acceptance | **GO** (hosted mandatory gates) |
-| Phase 3 progress | CCP-09: `MixedGraphTraversal` + `neighbors` direction/hops/completeness (structural+semantic+contract, ACL per hop). CCP-10: HTTP_ROUTE path persistence from span labels; `edgeReconciliation` + `earlierAttestedRevision` on `incident_context`. |
-| Exact next action | Unit verify CCP-09/10; push; hosted CI; continue CCP-11+. |
+| Phase 3 progress | CCP-09/10 `e3bdfb0` hosted CI [47174195752](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47174195752) **failed**: `neighbors` mixed-graph `SELECT DISTINCT … ORDER BY cr.owner` invalid under Postgres. Fix: order by select-list ordinals only. CCP-11/12/13 + CCP-15/17 local work staged with that fix. |
+| Exact next action | Push fix+Phase3/4 implementable SHA; one hosted CI; then record external blockers (CCP-14/16/18–22/24/25). |
 
 ## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
 

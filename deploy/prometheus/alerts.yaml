@@ -46,3 +46,21 @@ groups:
           severity: critical
         annotations:
           summary: Code Context Platform scrape target is down
+
+      - alert: CodeContextDependencyFailures
+        expr: increase(ccp_dependency_failures_total[15m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Dependency health failures detected
+          description: Zoekt, database, embeddings, registry, GitHub or analyzer probes reported failures.
+
+      - alert: CodeContextTextReadyLag
+        expr: histogram_quantile(0.95, sum(rate(ccp_push_to_text_ready_seconds_bucket[30m])) by (le)) > 60
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Push-to-text-ready lag exceeds the 60s pilot target
+          description: p95 claim/push to TEXT readiness is above sixty seconds.

@@ -5,9 +5,19 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
 /** Domain Micrometer meters for indexing, search, MCP and cleanup signals. */
 @Component
 public class PlatformMetrics {
+    private static final Set<String> OUTCOMES = Set.of(
+            "COMPLETE", "PARTIAL", "INCOMPLETE", "ERROR", "UNAVAILABLE", "NO_MATCHES", "FAILED");
+    private static final Set<String> DEPENDENCIES = Set.of(
+            "zoekt", "postgres", "embeddings", "schema_registry", "github", "analyzer");
+
     private final MeterRegistry registry;
     private final Counter indexClaimed;
     private final Counter indexSucceeded;
@@ -17,7 +27,9 @@ public class PlatformMetrics {
     private final Counter mcpInvocations;
     private final Counter mcpErrors;
     private final Counter cleanupFailed;
+    private final Counter textReady;
     private final Timer mcpLatency;
+    private final Timer textReadyLag;
 
     public PlatformMetrics(MeterRegistry registry) {
         this.registry = registry;
@@ -29,7 +41,9 @@ public class PlatformMetrics {
         this.mcpInvocations = Counter.builder("ccp_mcp_tool_invocations_total").register(registry);
         this.mcpErrors = Counter.builder("ccp_mcp_tool_errors_total").register(registry);
         this.cleanupFailed = Counter.builder("ccp_cleanup_outbox_failed").register(registry);
+        this.textReady = Counter.builder("ccp_text_ready_total").register(registry);
         this.mcpLatency = Timer.builder("ccp_mcp_tool_latency_seconds").register(registry);
+        this.textReadyLag = Timer.builder("ccp_push_to_text_ready_seconds").register(registry);
     }
 
     public void indexClaimed() { indexClaimed.increment(); }
@@ -42,9 +56,34 @@ public class PlatformMetrics {
     public Timer.Sample startMcp() { return Timer.start(registry); }
 
     public void recordMcp(Timer.Sample sample, boolean error) {
+        recordMcp(sample, error, "unspecified", error ? "ERROR" : "COMPLETE");
+    }
+
+    public void recordMcp(Timer.Sample sample, boolean error, String tool, String outcome) {
         if (sample != null) sample.stop(mcpLatency);
         mcpInvocations.increment();
         if (error) mcpErrors.increment();
+        String toolLabel = sanitizeTool(tool);
+        String outcomeLabel = sanitizeOutcome(error ? "ERROR" : outcome);
+        Counter.builder("ccp_mcp_tool_outcomes_total")
+                .tag("tool", toolLabel)
+                .tag("outcome", outcomeLabel)
+                .register(registry)
+                .increment();
+    }
+
+    public void dependencyFailure(String dependency) {
+        Counter.builder("ccp_dependency_failures_total")
+                .tag("dependency", sanitizeDependency(dependency))
+                .register(registry)
+                .increment();
+    }
+
+    public void textBecameReady(Duration lag) {
+        textReady.increment();
+        if (lag != null && !lag.isNegative()) {
+            textReadyLag.record(lag.toMillis(), TimeUnit.MILLISECONDS);
+        }
     }
 
     public double indexSucceededCount() { return indexSucceeded.count(); }
@@ -52,4 +91,32 @@ public class PlatformMetrics {
     public double searchRequestCount() { return searchRequests.count(); }
     public double mcpInvocationCount() { return mcpInvocations.count(); }
     public double mcpErrorCount() { return mcpErrors.count(); }
+    public double textReadyCount() { return textReady.count(); }
+
+    private static String sanitizeTool(String tool) {
+        if (tool == null || tool.isBlank()) return "unspecified";
+        String normalized = tool.trim().toLowerCase(Locale.ROOT).replace('-', '_');
+        if (normalized.length() > 64 || !normalized.matches("[a-z0-9_]+")) return "other";
+        return normalized;
+    }
+
+    private static String sanitizeOutcome(String outcome) {
+        if (outcome == null || outcome.isBlank()) return "INCOMPLETE";
+        String normalized = outcome.trim().toUpperCase(Locale.ROOT);
+        if (OUTCOMES.contains(normalized)) return normalized;
+        if (normalized.contains("PARTIAL")) return "PARTIAL";
+        if (normalized.contains("INCOMPLETE") || normalized.contains("NOT_INDEXED") || normalized.contains("UNAVAILABLE"))
+            return "UNAVAILABLE";
+        if (normalized.contains("FAIL") || normalized.contains("ERROR")) return "FAILED";
+        if (normalized.contains("NO_MATCH")) return "NO_MATCHES";
+        if (normalized.contains("COMPLETE") || normalized.contains("READY") || normalized.contains("AVAILABLE"))
+            return "COMPLETE";
+        return "INCOMPLETE";
+    }
+
+    private static String sanitizeDependency(String dependency) {
+        if (dependency == null || dependency.isBlank()) return "other";
+        String normalized = dependency.trim().toLowerCase(Locale.ROOT);
+        return DEPENDENCIES.contains(normalized) ? normalized : "other";
+    }
 }

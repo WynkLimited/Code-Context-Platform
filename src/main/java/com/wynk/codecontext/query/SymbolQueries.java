@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Shared symbol and SCIP evidence lookups used by MCP tools. */
@@ -74,6 +75,52 @@ SELECT r.owner||'/'||r.name AS repository,g.commit_sha AS commit,n.node_type,n.s
                 "relationships", relationships.subList(0, Math.min(100, relationships.size())),
                 "truncated", occurrences.size() > 100 || relationships.size() > 100);
     }
+
+    /**
+     * Resolve a symbol to its definition file span at a generation for history/blame.
+     * Prefers SCIP definition occurrences, then exact parser {@code code_nodes}.
+     */
+    public Optional<DefinitionLocation> definitionAt(UUID generation, String symbol) {
+        if (symbol == null || symbol.isBlank() || symbol.length() > 512) {
+            throw new IllegalArgumentException("invalid symbol query");
+        }
+        var scip = jdbc.queryForList("""
+            SELECT s.symbol_key AS symbol,o.file_path,o.start_line,o.end_line,'SCIP' AS evidence_source
+            FROM symbol_occurrences o
+            JOIN semantic_symbols s ON s.id=o.symbol_id AND s.generation_id=o.generation_id
+            WHERE o.generation_id=? AND (s.symbol_key=? OR s.declaring_type=?)
+              AND (o.roles & 1)=1
+            ORDER BY o.file_path,o.start_line,s.symbol_key
+            LIMIT 2
+            """, generation, symbol, symbol);
+        if (scip.size() == 1) {
+            var row = scip.getFirst();
+            return Optional.of(new DefinitionLocation(
+                    (String) row.get("symbol"),
+                    (String) row.get("file_path"),
+                    ((Number) row.get("start_line")).intValue(),
+                    row.get("end_line") == null ? ((Number) row.get("start_line")).intValue() : ((Number) row.get("end_line")).intValue(),
+                    "SCIP"));
+        }
+        if (scip.size() > 1) return Optional.empty();
+        var nodes = jdbc.queryForList("""
+            SELECT n.symbol,n.file_path,n.start_line,n.end_line,'PARSER' AS evidence_source
+            FROM code_nodes n
+            WHERE n.generation_id=? AND (n.symbol=? OR coalesce(n.qualified_name,'')=?)
+            ORDER BY n.file_path,n.start_line,n.id
+            LIMIT 2
+            """, generation, symbol, symbol);
+        if (nodes.size() != 1) return Optional.empty();
+        var row = nodes.getFirst();
+        return Optional.of(new DefinitionLocation(
+                (String) row.get("symbol"),
+                (String) row.get("file_path"),
+                ((Number) row.get("start_line")).intValue(),
+                ((Number) row.get("end_line")).intValue(),
+                "PARSER"));
+    }
+
+    public record DefinitionLocation(String symbol, String path, int startLine, int endLine, String evidenceSource) {}
 
     /**
      * Resolve the enclosing method/class at a path and 1-based line for RCA stack frames.

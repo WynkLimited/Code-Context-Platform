@@ -1,0 +1,111 @@
+package com.wynk.codecontext.query;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Curated rule catalogue with owner, version and precision sample evidence. */
+@Service
+public class RuleCatalogueStore {
+    private final JdbcTemplate jdbc;
+
+    public RuleCatalogueStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Map<String, Object> snapshot(int limit) {
+        int maximum = Math.max(1, Math.min(100, limit));
+        var rows = jdbc.queryForList("""
+            SELECT rule_key, owner, version, title, status, source_path,
+                   precision_samples, precision_true_positives, precision_false_positives,
+                   updated_at
+            FROM rule_catalogue
+            ORDER BY rule_key
+            LIMIT ?
+            """, maximum + 1);
+        var page = rows.subList(0, Math.min(maximum, rows.size()));
+        var projected = new ArrayList<Map<String, Object>>();
+        for (var row : page) {
+            projected.add(project(row));
+        }
+        var out = new LinkedHashMap<String, Object>();
+        out.put("status", projected.isEmpty() ? "EMPTY" : "COMPLETE");
+        out.put("provenance", "RULE_CATALOGUE");
+        out.put("truncated", rows.size() > maximum);
+        out.put("rules", projected);
+        return out;
+    }
+
+    public Map<String, Object> lookup(String ruleKey) {
+        if (ruleKey == null || ruleKey.isBlank() || ruleKey.length() > 256) {
+            throw new IllegalArgumentException("invalid rule key");
+        }
+        var rows = jdbc.queryForList("""
+            SELECT rule_key, owner, version, title, status, source_path,
+                   precision_samples, precision_true_positives, precision_false_positives,
+                   updated_at
+            FROM rule_catalogue WHERE rule_key=?
+            """, ruleKey);
+        if (rows.isEmpty()) {
+            return Map.of("status", "NOT_FOUND", "ruleKey", ruleKey, "provenance", "RULE_CATALOGUE");
+        }
+        var out = new LinkedHashMap<String, Object>();
+        out.put("status", "FOUND");
+        out.put("provenance", "RULE_CATALOGUE");
+        out.put("rule", project(rows.getFirst()));
+        return out;
+    }
+
+    private static Map<String, Object> project(Map<String, Object> row) {
+        int samples = ((Number) row.get("precision_samples")).intValue();
+        int tp = ((Number) row.get("precision_true_positives")).intValue();
+        int fp = ((Number) row.get("precision_false_positives")).intValue();
+        var out = new LinkedHashMap<String, Object>();
+        out.put("ruleKey", row.get("rule_key"));
+        out.put("owner", row.get("owner"));
+        out.put("version", row.get("version"));
+        out.put("title", row.get("title"));
+        out.put("status", row.get("status"));
+        out.put("sourcePath", row.get("source_path"));
+        out.put("precisionSamples", samples);
+        out.put("precisionTruePositives", tp);
+        out.put("precisionFalsePositives", fp);
+        out.put("precision", samples == 0 ? null : (double) tp / (double) samples);
+        out.put("precisionEvidence", samples < 20 ? "INSUFFICIENT_SAMPLES" : "MEASURED");
+        out.put("lifecycle", row.get("status"));
+        out.put("updatedAt", row.get("updated_at") == null ? null : row.get("updated_at").toString());
+        return out;
+    }
+
+    public List<Map<String, Object>> hintsForPaths(List<String> paths) {
+        if (paths == null || paths.isEmpty()) return List.of();
+        var active = jdbc.queryForList("""
+            SELECT rule_key, owner, version, title, status, source_path,
+                   precision_samples, precision_true_positives, precision_false_positives,
+                   updated_at
+            FROM rule_catalogue
+            WHERE status='ACTIVE' AND source_path IS NOT NULL
+            ORDER BY rule_key
+            LIMIT 200
+            """);
+        var hints = new ArrayList<Map<String, Object>>();
+        for (var rule : active) {
+            String source = (String) rule.get("source_path");
+            if (source == null || source.isBlank()) continue;
+            boolean match = paths.stream().anyMatch(path -> path != null && (path.equals(source) || path.startsWith(trimFile(source))));
+            if (!match) continue;
+            hints.add(project(rule));
+            if (hints.size() >= 50) break;
+        }
+        return hints;
+    }
+
+    private static String trimFile(String sourcePath) {
+        int slash = sourcePath.lastIndexOf('/');
+        return slash < 0 ? "" : sourcePath.substring(0, slash + 1);
+    }
+}

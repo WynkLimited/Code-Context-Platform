@@ -259,7 +259,8 @@ public class GitRepositoryManager {
         return new CodeOwnersEvidence("CODEOWNERS_NOT_PRESENT",null,null,null,List.of(),0);
     }
 
-    private static CodeOwnersEvidence applyOwnershipRules(String source,String path,String rules) {
+    /** Package-visible for deterministic CODEOWNERS precedence tests. Last matching supported rule wins. */
+    static CodeOwnersEvidence applyOwnershipRules(String source,String path,String rules) {
         String pattern=null;
         Integer line=null;
         List<String> owners=List.of();
@@ -268,6 +269,8 @@ public class GitRepositoryManager {
         for(int i=0;i<entries.size();i++) {
             var rule=entries.get(i).strip();
             if(rule.isBlank()||rule.startsWith("#"))continue;
+            // GitHub section headers are not ownership rules; skip without unsupported penalty.
+            if(rule.startsWith("[")&&rule.endsWith("]")&&!rule.contains(" "))continue;
             String[] tokens=rule.split("\\s+");
             String candidate=tokens[0];
             if(candidate.startsWith("!")||candidate.contains("[")||candidate.contains("]")||candidate.contains("\\")) {

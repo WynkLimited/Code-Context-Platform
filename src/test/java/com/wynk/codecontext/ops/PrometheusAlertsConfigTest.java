@@ -28,6 +28,8 @@ class PrometheusAlertsConfigTest {
         assertTrue(names.contains("CodeContextCleanupOutboxFailed"), names.toString());
         assertTrue(names.contains("CodeContextMcpErrors"), names.toString());
         assertTrue(names.contains("CodeContextInstanceDown"), names.toString());
+        assertTrue(names.contains("CodeContextDependencyFailures"), names.toString());
+        assertTrue(names.contains("CodeContextTextReadyLag"), names.toString());
         for (var rule : rules) {
             assertNotNull(rule.get("expr"));
             assertNotNull(rule.get("labels"));
