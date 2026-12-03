@@ -8,11 +8,11 @@
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
 | Prior verification SHA | `805f56f31e0e9e4324f5961d7d8c719878495ba7` — CI run [47078693087](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47078693087) **failed** (unit 396 green; SCIP E2E OK; postgres-integration 21 tests: 10 fail / 1 error). |
-| Follow-up SHA | `4596d63cebce49ed1fb5c5821fb02626522635fd` — CI run [47082896824](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47082896824) reduced to **5 failures / 0 errors** (onboarding/refresh/Flyway/early-text/coalesce/least-privilege green; SCIP E2E OK; unit 396). |
-| Concrete defects fixed | JDBC `??` jsonb; Flyway V30; early-text MatchCount/FileName; replica 4-arg Zoekt latch; semantic soft-mask removed; coalesce key rules; semantic SQL scope spacing (`ANDg.published`); late SCIP isolated re-enqueue by fingerprint; force/manual deliveries for intentional rebuilds; symbol envelope emptiness checks; replica rebuild poll deferred. |
+| Follow-up SHAs | `4596d63` → CI [47082896824](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47082896824) (5 fail). `2d192163fbd6cf8c546fd0c2884ff4a7b8540426` → CI [47085708144](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47085708144) (**4 fail / 0 error**; Graphify green; unit 396; SCIP E2E OK; early-text + coalesce + onboarding/refresh/Flyway/least-privilege green). |
+| Concrete defects fixed | JDBC `??`; Flyway V30; early-text MatchCount/FileName; replica 4-arg Zoekt latch; semantic soft-mask removed; coalesce keys; semantic SQL `AND (scope)`; late SCIP snapshot-by-digest; force/manual rebuild deliveries; symbol envelope checks; refresh schedules against published commit; Zoekt prior-SHA retention assert aligned to CCP-01. |
 | Local unit (latest) | **396 pass / 0 fail / 0 error / 0 skip** (Temurin 21.0.13.1). |
-| Remaining blockers | Hosted postgres-integration must go green on the next pushed SHA. Local Docker unavailable. CCP-09/10 out of scope. |
-| Exact next action | Push second fix SHA; dispatch `ci.yml`; record phase verdicts only after green gates. |
+| Remaining hosted gaps on `2d19216` | (1) replica contender lease assert still failing unchanged; (2) isolated MCP default `read_file` publishedBeacon assert; (3) lifecycle refresh observe/`assertNotNull` may still need SHA on next run. |
+| Exact next action | Push retention/refresh follow-up; if replica contend remains unchanged after that SHA, stop retrying and treat as open functional gap. |
 
 ## Phase 1–2 hosted verification — December 3, 2026
 

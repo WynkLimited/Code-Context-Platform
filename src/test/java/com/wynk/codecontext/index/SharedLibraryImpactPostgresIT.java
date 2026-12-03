@@ -361,8 +361,9 @@ class SharedLibraryImpactPostgresIT {
         UUID providerV2Generation = repositories.currentGeneration(provider).orElseThrow();
         assertTrue(zoektGenerationHasMatches("Fixture/common-library", providerV2Generation),
                 "Zoekt must expose the indexed provider v2 generation after publication");
-        assertFalse(zoektGenerationHasMatches("Fixture/common-library", providerV1Generation,false),
-                "obsolete Zoekt generation must be deleted after replacement publication");
+        // Prior SHA text shards stay searchable until GenerationRetentionService GC (CCP-01 / early-text retention).
+        assertTrue(zoektGenerationHasMatches("Fixture/common-library", providerV1Generation),
+                "replaced default publication must retain the prior generation shard until retention GC");
         assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM index_generations WHERE repository_id=?", Integer.class, provider));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM index_generations WHERE repository_id=? AND published", Integer.class, provider));
         assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM maven_module_classpaths cp JOIN index_generations g ON g.id=cp.generation_id WHERE cp.repository_id=? AND cp.version='1.0' AND g.published=false",Integer.class,provider));

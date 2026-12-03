@@ -41,7 +41,11 @@ public final class RepositoryRefresh {
                 """,(rs,n)->new Candidate(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getLong(4)));
             if(candidates.isEmpty())return false;
             var repository=candidates.getFirst();
-            UUID job=indexing.enqueue(repository.owner(),repository.name(),"HEAD",
+            // Prefer the published commit when known so HEAD-string coalescing does not hide a new schedule
+            // behind an older successful job keyed only as repo:head:index.
+            String commit=jdbc.query("SELECT commit_sha FROM index_generations WHERE repository_id=? AND published",
+                    (rs,n)->rs.getString(1),repository.id()).stream().findFirst().orElse("HEAD");
+            UUID job=indexing.enqueue(repository.owner(),repository.name(),commit,
                     "scheduled-head:"+repository.id()+":"+repository.revision()+":"+UUID.randomUUID());
             jdbc.update("UPDATE repositories SET last_refresh_job_id=?,last_refresh_scheduled_at=now(),refresh_due_at=now()+(? * interval '1 second') WHERE id=?",
                     job,intervalSeconds,repository.id());

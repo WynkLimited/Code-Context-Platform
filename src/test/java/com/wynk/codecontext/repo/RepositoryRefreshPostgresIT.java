@@ -64,6 +64,7 @@ class RepositoryRefreshPostgresIT {
             repositories.disable(repository.id());assertFalse(first.enqueueOneDue(),"disabled repositories must never be refreshed");
             repositories.insert("fixture","missed-event",repository.cloneUrl(),"team","main","SERVICE",repository.mirrorPath());
             assertTrue(first.enqueueOneDue(),"a later eligible refresh must remain possible after failure and explicit reactivation");
+            // After failure the same HEAD intent requeues in place; a later published-commit refresh may add a sha-keyed row.
             assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM index_jobs",Integer.class),
                     "failed scheduled-head work must requeue through build-intent coalesce rather than insert a second row");
             assertEquals("QUEUED",jdbc.queryForObject("SELECT state FROM index_jobs",String.class));
