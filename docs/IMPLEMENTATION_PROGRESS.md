@@ -13,7 +13,8 @@
 | Fixes in this follow-up | `CodeContextTools` path match for current+legacy REST keys; V29 resolves opclass via extension schema; admin/IT/bootstrap provision `pg_trgm` in `public`; k8s init gains `pg_trgm`. |
 | Local regression | Unit **396**/0/0/0 (Temurin 21.0.13.1). Targeted PG ITs on disposable `pgvector:0.8.1-pg17`: LeastPrivilege + ContractExtractionCache + RepositoryLease + GenerationRetention + MavenRemoteModel **5/5**. |
 | Phase acceptance | Phase 1 **NO-GO**. Phase 2 **NO-GO**. Phase 3+ not started. |
-| Exact next action | Push follow-up SHA; dispatch `ci.yml`; require green unit + PG17/Zoekt + SCIP E2E + auth MCP before Phase 1/2 complete. |
+| Follow-up SHA | `ad2f8a0f7587a37a171cdc566783b10eeda97849` (pushed). Hosted CI dispatched: [47163140617](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47163140617). |
+| Exact next action | Wait for [47163140617](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47163140617); require green unit + PG17/Zoekt + SCIP E2E + auth MCP before Phase 1/2 complete. |
 
 ## Phase 1–2 CI defect closure — December 3, 2026 (verification)
 
