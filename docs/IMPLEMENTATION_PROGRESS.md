@@ -1,37 +1,44 @@
 # Development progress
 
-## Internally executable PRD closure push — December 4, 2026
+## Hosted CCP-01–25 development closure — December 4, 2026
 
-**Development (internally executable): complete pending hosted CI on this push. Prior acceptance baseline remains `31870f7` / [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067). Production readiness: NO-GO.**
+**Internally executable development: CLOSED on hosted green. Production readiness: NO-GO until staging/real-environment acceptance.**
 
 | Record | Current evidence |
 | --- | --- |
 | Branch | `codex/production-context-evolution` |
-| Prior verified SHA | `31870f75379429f768177895a2d72bceb784e460` |
-| Prior hosted CI | [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) **success** (406u / 21 IT / 10 scripts) |
-| Local pre-push | Units **407**/0/0/0; scripts **13**/0 |
-| This push | CCP-14/15/16/17/19/20/22/23/25 **B** remnants: V32 provider metadata store + config gate (default withhold), MCP outcome wiring, k8s scip PVC/producer/preflight/PDB, recovery/fault/registry smoke scripts, hybrid deferral record, pilot-scope template |
-| CCP-25 withhold | Fail-closed by design: `provider-metadata.enabled=false` → `CCP_25_POLICY_MISSING`. Enabling requires signed scope + allowlist; store projects only allowlisted ingested fields (never synthesizes bodies) |
-| Exact next action | Hosted CI on new SHA; then only owner/staging actions remain |
+| Verified implementation SHA | `f895a5aa22c9cbc22afcf2af89df7fcf50b4f972` |
+| Hosted CI | [47186125079](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47186125079) **success** |
+| Units | **407** passed / 0 failed / 0 error / 0 skipped |
+| Script tests | **13** passed (`unittest discover -s scripts/tests`) |
+| SCIP producer E2E | **PASS** (`SCIP_PRODUCER_E2E_OK`) |
+| PostgreSQL integration | **21** passed / 0 failed / 0 error / 0 skipped (V1–V32) |
+| SharedLibraryImpactPostgresIT | **7** passed / 0 / 0 / 0 (169.7 s) |
+| Logical backup/restore drill | **PASS** (acceptance schema preserved + witness) |
+| PostgreSQL acceptance report | **PASS** |
+| Prior Phase 1–3 baseline | `31870f7` / [47176519067](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47176519067) |
+| Late-SCIP CI defect (`2a04b23` / [47181940194](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/47181940194)) | RCA: `awaitLateScipGeneration` used post-fulfill job-count deltas; `@Scheduled pollLateArtifacts` could enqueue the fingerprint-keyed `scip-late:` job before the baseline, so `jobs.size()>jobsBefore` never became true. Fix waits for `idempotency_key LIKE 'scip-late:%'` and re-polls; does not lengthen timeout or drop the enqueue assertion. |
+| CCP-25 withhold | Fail-closed: `CODE_CONTEXT_PROVIDER_METADATA_ENABLED=false` → `CCP_25_POLICY_MISSING` until signed scope + allowlist |
+| Exact next action | Staging apply + owner external acceptance (see `docs/DEPLOYMENT_GUIDE.md`). No further hosted CI required for unchanged `f895a5a`. |
 
 ### CCP-01–25 closure matrix (development vs external)
 
-| CCP | Dev status | Implementation evidence | Test/acceptance | Remaining external | Owner action |
+| CCP | Dev status | Implementation evidence | Hosted/fixture acceptance | Remaining external | Owner action |
 | --- | --- | --- | --- | --- | --- |
-| 01–08 | Done | Prior phases | Hosted GO `31870f7` | — | — |
-| 09–13 | Done | Mixed graph, runtime edges, history/rules, gold scorer | Hosted GO `31870f7` | Historical gold corpus (13) | Optional labeled data |
-| 14 | Dev complete for scripts | `upgrade-baseline-drill.sh`, `whole-env-restore-drill.sh`, logical restore CI | Script dry-run + prior restore CI | WAL/PITR target + RPO/RTO measure | Provide isolated restore target + baselines |
-| 15 | Dev complete | Outcome-tagged MCP meters; TEXT/cleanup/zoekt wiring; alerts | Unit | Staging scrape/alert fire | Scrape + alert simulation |
-| 16 | Tooling complete | Probe: valid SHAs, success-only p95, warm flag | Local dry-run | Footprint load | Run probe on staging with real SHAs |
-| 17 | Dev complete | Isolation scripts in image; prod script check; PDB | Unit/IT | Staging egress/isolation proof + residual sign-off | Security review |
-| 18 | Adapter complete | GitHub App + JWT fixtures | Fixture IT | Live installation/JWKS rotation | Org IdP/GitHub App |
-| 19 | Adapter + packaging | ConfigMap keys; `schema-registry-otel-smoke.py` | Smoke dry-run | Live registry/Collector | Credentials + staging |
-| 20 | Packaging complete | `scip-inbox`/`scip-outbox` PVC, producer, preflight | Manifest review | `kubectl apply` | Apply approved namespace |
-| 21 | Contract complete | `scripts/examples/mcp-context.py` | Example only | Real clients + metrics | Agent owners |
-| 22 | Harness complete | `fault-drill-local.sh` | Dry-run | Cluster drills | Staging ops |
-| 23 | Deferred by gate | `HYBRID_RETRIEVAL_DECISION.md`; config default false | Doc/config | Benchmark enable decision | Confirm defer/enable |
-| 24 | Process ready | Release checklist + CI gates | Needs frozen candidate | Re-run G01–G11 on digest | Cut candidate + sign-off |
-| 25 | Policy gate ready | Template + config allowlist + V32 store empty | Unit | Signed pilot scope | Fill/sign `PILOT_SCOPE_RECORD_TEMPLATE.md` |
+| 01–08 | **Closed** | Phase 1–3 publication/leases/retention/contracts | Hosted GO `f895a5a` | — | — |
+| 09–13 | **Closed** | Mixed graph, runtime edges, history/rules, gold scorer | Hosted GO `f895a5a` | Optional historical gold corpus (13) | Optional labeled data |
+| 14 | Dev complete | Upgrade/whole-env restore scripts + CI logical restore | Hosted restore drill PASS | WAL/PITR target + measured RPO/RTO | Isolated restore target + baselines |
+| 15 | Dev complete | Outcome-tagged MCP meters; TEXT/cleanup/zoekt; alerts YAML | Unit + hosted IT | Staging scrape/alert fire | Prometheus scrape + alert simulation |
+| 16 | Tooling complete | Probe: valid SHAs, success-only p95, warm flag | Dry-run | Footprint load on staging | Run probe with real SHAs |
+| 17 | Dev complete | Isolation scripts, prod check, PDB | Unit/IT + preflight Job | Staging egress/isolation residual sign-off | Security review |
+| 18 | Adapter complete | GitHub App + JWT fixtures | Fixture IT | Live installation/JWKS rotation | Org IdP / GitHub App |
+| 19 | Adapter + packaging | ConfigMap keys; registry/OTel smoke | Smoke dry-run | Live registry/Collector | Credentials + staging wiring |
+| 20 | Packaging complete | `scip-inbox`/`scip-outbox` PVC, producer, preflight | Manifest + hosted SCIP E2E | `kubectl apply` staging | Apply approved namespace |
+| 21 | Contract complete | `scripts/examples/mcp-context.py` | Example only | Real MCP clients + metrics | Agent owners |
+| 22 | Harness complete | `fault-drill-local.sh` | Dry-run | Cluster fault drills | Staging ops |
+| 23 | Deferred by gate | `HYBRID_RETRIEVAL_DECISION.md`; default false | Doc/config | Benchmark enable decision | Confirm defer/enable |
+| 24 | Process ready | Release checklist + CI gates | Needs frozen image digest | Re-run G01–G11 on digest | Cut candidate + sign-off |
+| 25 | Policy gate ready | Template + allowlist + V32 store (default empty) | Unit (withhold) | Signed pilot scope | Fill/sign `PILOT_SCOPE_RECORD_TEMPLATE.md` |
 
 ## Phase 1–2 restore-drill handoff — December 3, 2026 (evening)
 
