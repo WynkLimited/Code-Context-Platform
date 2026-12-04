@@ -25,20 +25,44 @@ public final class CrossRepoImpactResolver {
 
     public Resolution resolve(String team, UUID originRepositoryId, ContractIndex originBefore,
                               ContractIndex originAfter, List<ContractChange> changes) {
-        List<Repo> all = jdbc.query("""
+        return resolve(team,originRepositoryId,originBefore,originAfter,changes,null,null,null,MAX_HOPS);
+    }
+
+    public Resolution resolveAtRevisions(String team, StoredIndex before, StoredIndex after,
+            List<ContractChange> changes, Map<UUID,UUID> consumerGenerations, int hops) {
+        if(!before.repositoryId().equals(after.repositoryId())||hops<1||hops>MAX_HOPS)
+            throw new IllegalArgumentException("invalid impact revisions or hop limit");
+        // null consumerGenerations => discover authorized published default-branch consumers.
+        // An empty map remains an explicit empty selection for deterministic tests.
+        return resolve(team,after.repositoryId(),before.index(),after.index(),changes,before.generationId(),
+                after.generationId(),consumerGenerations==null?null:Map.copyOf(consumerGenerations),hops);
+    }
+
+    private Resolution resolve(String team,UUID originRepositoryId,ContractIndex originBefore,
+            ContractIndex originAfter,List<ContractChange> changes,UUID beforeGeneration,UUID afterGeneration,
+            Map<UUID,UUID> selectedGenerations,int hops) {
+        List<Repo> all = selectedGenerations==null?jdbc.query("""
 SELECT r.id,r.owner,r.name,
- (SELECT j.commit_sha FROM index_jobs j WHERE j.repository_id=r.id ORDER BY j.created_at DESC LIMIT 1) AS requested_commit,
- EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=r.id AND j.state IN ('QUEUED','RUNNING')) AS job_pending
+ (SELECT j.commit_sha FROM index_jobs j WHERE j.repository_id=r.id AND NOT j.isolated_snapshot ORDER BY j.created_at DESC LIMIT 1) AS requested_commit,
+ EXISTS(SELECT 1 FROM index_jobs j WHERE j.repository_id=r.id AND NOT j.isolated_snapshot AND j.state IN ('QUEUED','RUNNING')) AS job_pending
 FROM repositories r JOIN team_repository_access a ON a.repository_id=r.id
 WHERE a.team=? AND r.enabled=true AND r.id<>? ORDER BY r.owner,r.name LIMIT ?
-""",(rs,n)->new Repo(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getString(4),rs.getBoolean(5)),team,originRepositoryId,MAX_CANDIDATES+1);
+""",(rs,n)->new Repo(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getString(4),rs.getBoolean(5)),team,originRepositoryId,MAX_CANDIDATES+1)
+            :jdbc.query("""
+                SELECT r.id,r.owner,r.name FROM repositories r
+                JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+                WHERE r.enabled AND r.id<>? AND r.id=ANY(string_to_array(?,',')::uuid[])
+                ORDER BY r.owner,r.name LIMIT ?
+                """,(rs,n)->new Repo(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),null,false),
+                team,originRepositoryId,String.join(",",selectedGenerations.keySet().stream().map(UUID::toString).toList()),MAX_CANDIDATES+1);
         boolean truncated = all.size() > MAX_CANDIDATES;
         List<Repo> candidates = all.stream().limit(MAX_CANDIDATES).toList();
         Map<UUID, Optional<StoredIndex>> loaded = new LinkedHashMap<>();
         Map<UUID, IndexFreshness> freshness = new LinkedHashMap<>();
         List<Skipped> skipped = new ArrayList<>();
         for (Repo repo : candidates) {
-            Optional<StoredIndex> stored = indexes.published(repo.id);
+            Optional<StoredIndex> stored = selectedGenerations==null?indexes.published(repo.id)
+                    :indexes.atGeneration(repo.id,selectedGenerations.get(repo.id));
             loaded.put(repo.id, stored);
             IndexFreshness state=indexes.freshness(stored.orElse(null));
             if(stored.isPresent()&&(repo.pending||repo.requestedCommit!=null&&!repo.requestedCommit.equals(stored.get().index().commit()))) state=IndexFreshness.STALE;
@@ -99,7 +123,7 @@ WHERE a.team=? AND r.enabled=true AND r.id<>? ORDER BY r.owner,r.name LIMIT ?
         directKeysByCandidate.forEach((repo,keys)->keys.forEach(key->queue.add(new PathState(repo,key,1,impacted.get(repo).confidence()))));
         Set<String> visited=new HashSet<>();
         while(!queue.isEmpty()) {
-            PathState current=queue.removeFirst(); if(current.depth>=MAX_HOPS) continue;
+            PathState current=queue.removeFirst(); if(current.depth>=hops) continue;
             String visit=current.repo+"|"+current.contractKey; if(!visited.add(visit)) continue;
             Optional<Repo> sourceRepo=candidates.stream().filter(r->r.ref().key().equals(current.repo)).findFirst();
             if(sourceRepo.isEmpty()) continue;
@@ -120,7 +144,8 @@ WHERE a.team=? AND r.enabled=true AND r.id<>? ORDER BY r.owner,r.name LIMIT ?
                 queue.addLast(new PathState(key,current.contractKey,current.depth+1,conf));
             }
         }
-        List<SemanticMethodImpact> semanticImpacts=resolveSemanticMethodImpacts(team,originRepositoryId,originAfter,originBefore,changes,candidates,loaded,freshness);
+        List<SemanticMethodImpact> semanticImpacts=resolveSemanticMethodImpacts(team,originRepositoryId,originAfter,originBefore,changes,candidates,loaded,freshness,
+                beforeGeneration,afterGeneration);
         List<Impacted> output=impacted.values().stream().sorted(Comparator.comparing(Impacted::repo,Comparator.comparing(RepoRef::key))).toList();
         boolean stale=output.stream().anyMatch(i->i.freshness()!=IndexFreshness.CURRENT);
         boolean coverageGap=candidates.stream().anyMatch(repo->loaded.get(repo.id).isPresent()&&indexes.hasCoverageGaps(loaded.get(repo.id).get()));
@@ -135,9 +160,11 @@ WHERE a.team=? AND r.enabled=true AND r.id<>? ORDER BY r.owner,r.name LIMIT ?
     }
 
     private List<SemanticMethodImpact> resolveSemanticMethodImpacts(String team,UUID providerId,ContractIndex after,ContractIndex before,
-            List<ContractChange> changes,List<Repo> candidates,Map<UUID,Optional<StoredIndex>> loaded,Map<UUID,IndexFreshness> freshness) {
+            List<ContractChange> changes,List<Repo> candidates,Map<UUID,Optional<StoredIndex>> loaded,Map<UUID,IndexFreshness> freshness,
+            UUID beforeGeneration,UUID afterGeneration) {
         if(after==null||before==null)return List.of();
-        UUID oldGeneration=generation(providerId,before.commit()),newGeneration=generation(providerId,after.commit());
+        UUID oldGeneration=beforeGeneration==null?generation(providerId,before.commit()):beforeGeneration;
+        UUID newGeneration=afterGeneration==null?generation(providerId,after.commit()):afterGeneration;
         if(oldGeneration==null||newGeneration==null)return List.of();
         LinkedHashSet<String> removed=new LinkedHashSet<>(jdbc.query("""
 SELECT old.symbol_key FROM semantic_symbols old
@@ -179,13 +206,14 @@ WHERE edge.repository_id=? AND edge.generation_id=? AND site.generation_id=? AND
   AND caller.symbol_key=site.caller_class||'#'||site.caller_method
   AND target.symbol_kind IN ('METHOD','CONSTRUCTOR','EXTERNAL_METHOD')
   AND target.symbol_key=? AND site.dependency_artifact LIKE ?
-  AND access.team=?
+  AND access.team=? AND r.enabled
   AND EXISTS(SELECT 1 FROM maven_module_dependencies dependency
     JOIN maven_module_classpaths classpath ON classpath.generation_id=dependency.generation_id AND classpath.module_path=dependency.module_path
     WHERE classpath.repository_id=edge.repository_id AND classpath.generation_id=edge.generation_id
       AND dependency.group_id||':'||dependency.artifact_id||':'||dependency.version=site.dependency_artifact
       AND dependency.version=site.dependency_version AND dependency.artifact_path IS NOT NULL)
-  AND EXISTS(SELECT 1 FROM index_generations published WHERE published.id=edge.generation_id AND published.published=true)
+  AND EXISTS(SELECT 1 FROM index_generations published WHERE published.id=edge.generation_id AND (published.published OR published.snapshot_ready)
+              AND published.repository_revision=r.configuration_revision)
 """,(rs,n)->{
                         String extractor=rs.getString(17);
                         boolean kotlinEdge=extractor!=null&&extractor.startsWith("kotlin-compiler");

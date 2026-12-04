@@ -32,8 +32,9 @@ class ProductionDatabaseLeastPrivilegeIT {
             if (!database.endsWith("_test")) {
                 throw new IllegalStateException("Refusing to create test roles outside a *_test database: " + database);
             }
-            statement.execute("CREATE EXTENSION IF NOT EXISTS vector");
-            statement.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto");
+            statement.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public");
+            statement.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+            statement.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public");
             statement.execute("CREATE ROLE " + role + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '" + password + "'");
             statement.execute("GRANT CONNECT ON DATABASE " + database + " TO " + role);
             statement.execute("CREATE SCHEMA " + schema + " AUTHORIZATION " + role);
@@ -46,7 +47,7 @@ class ProductionDatabaseLeastPrivilegeIT {
                     .placeholders(Map.of("vectorDimensions", "1024"))
                     .load();
             var result = flyway.migrate();
-            assertEquals(21, result.migrationsExecuted, "runtime role must execute V1-V21");
+            assertEquals(32, result.migrationsExecuted, "runtime role must execute V1-V32");
 
             try (var runtimeConnection = DriverManager.getConnection(url, role, password);
                  var runtimeStatement = runtimeConnection.createStatement()) {
@@ -58,7 +59,7 @@ class ProductionDatabaseLeastPrivilegeIT {
                 }
                 try (var history = runtimeStatement.executeQuery("SELECT count(*) FROM " + schema + ".flyway_schema_history WHERE success")) {
                     assertTrue(history.next());
-                    assertEquals(21, history.getInt(1));
+                    assertEquals(32, history.getInt(1));
                 }
             }
             assertSharedBudget(url, role, password, schema);

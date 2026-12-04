@@ -30,12 +30,35 @@ public final class PostgresContractIndexStore {
         return rows.stream().findFirst().map(this::readIndex);
     }
 
+    public Optional<StoredIndex> atGeneration(UUID repository, UUID generation) {
+        return jdbc.query("""
+            SELECT g.id,g.repository_id,g.generation,g.commit_sha,r.owner,r.name,r.default_branch,
+                   m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
+            FROM index_generations g JOIN repositories r ON r.id=g.repository_id
+            JOIN contract_index_metadata m ON m.generation_id=g.id
+            WHERE g.repository_id=? AND g.id=? AND (g.snapshot_ready OR g.published)
+            """,this::header,repository,generation).stream().findFirst().map(this::readIndex);
+    }
+
+    public Optional<StoredIndex> isolatedSnapshot(UUID repositoryId, String sha, long configuration, String embeddingFingerprint) {
+        return jdbc.query("""
+            SELECT g.id,g.repository_id,g.generation,g.commit_sha,r.owner,r.name,r.default_branch,
+                   m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
+            FROM index_generations g JOIN repositories r ON r.id=g.repository_id
+            JOIN contract_index_metadata m ON m.generation_id=g.id
+            WHERE g.repository_id=? AND g.commit_sha=? AND g.repository_revision=?
+              AND g.embedding_fingerprint=? AND g.snapshot_ready
+            ORDER BY g.generation DESC LIMIT 1
+            """, this::header, repositoryId, sha, configuration, embeddingFingerprint)
+                .stream().findFirst().map(this::readIndex);
+    }
+
     /** Previous successful generation, excluding failed/unpublished attempts. */
     public Optional<StoredIndex> previousSuccessful(UUID repositoryId, int beforeGeneration) {
         List<Header> rows=jdbc.query("""
 SELECT g.id,g.repository_id,g.generation,g.commit_sha,r.owner,r.name,r.default_branch,m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
 FROM index_generations g JOIN repositories r ON r.id=g.repository_id JOIN contract_index_metadata m ON m.generation_id=g.id
-WHERE g.repository_id=? AND g.repository_revision=r.configuration_revision AND g.generation < ? AND EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id=g.repository_id AND j.generation_id=g.id AND j.commit_sha=g.commit_sha AND j.state='SUCCEEDED')
+WHERE g.repository_id=? AND g.repository_revision=r.configuration_revision AND NOT g.isolated_snapshot AND g.generation < ? AND EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id=g.repository_id AND j.generation_id=g.id AND j.commit_sha=g.commit_sha AND j.state='SUCCEEDED')
 ORDER BY g.generation DESC LIMIT 1
 """, this::header, repositoryId, beforeGeneration);
         return rows.stream().findFirst().map(this::readIndex);
@@ -104,14 +127,38 @@ ORDER BY g.generation DESC LIMIT 1
             case ENUM -> { int dot=value.lastIndexOf('.'); yield ContractIdentity.ofEnum(dot<0?null:value.substring(0,dot),dot<0?value:value.substring(dot+1)); }
             case GRPC -> { String pkg=String.valueOf(metadata.getOrDefault("protoPackage","")); String service=String.valueOf(metadata.getOrDefault("service","")); String operation=value.substring(value.lastIndexOf('/')+1); if(service.contains(".")){int dot=service.lastIndexOf('.'); if(pkg.isBlank())pkg=service.substring(0,dot); service=service.substring(dot+1);} if(service.isBlank()){int slash=value.lastIndexOf('/'),dot=slash<0?-1:value.lastIndexOf('.',slash); service=dot<0?(slash<0?value:value.substring(0,slash)):value.substring(dot+1,slash);if(pkg.isBlank()&&dot>0)pkg=value.substring(0,dot);} yield ContractIdentity.ofGrpc(pkg,service,operation); }
             case MAVEN -> { int colon=value.indexOf(':'); yield ContractIdentity.ofMaven(colon<0?"":value.substring(0,colon),colon<0?value:value.substring(colon+1),contractVersion); }
-            case KAFKA -> ContractIdentity.ofKafka(value);
-            case REST -> { int colon=value.indexOf(':'); yield ContractIdentity.ofRest(colon<0?"*":value.substring(0,colon),colon<0?value:value.substring(colon+1)); }
+            case KAFKA -> {
+                // New: kafka:<env>:<topic>  Legacy: kafka:<topic>
+                String[] parts = value.split(":", 2);
+                if (parts.length == 2 && !parts[0].isBlank()) {
+                    yield ContractIdentity.ofKafka(parts[1], "_".equals(parts[0]) ? null : parts[0]);
+                }
+                yield ContractIdentity.ofKafka(value);
+            }
+            case REST -> {
+                // New: rest:<service>:<METHOD>:<path>  Legacy: rest:<METHOD>:<path>
+                String[] parts = value.split(":", 3);
+                if (parts.length == 3 && looksLikeHttpMethod(parts[1])) {
+                    yield ContractIdentity.ofRest(parts[1], parts[2], "_".equals(parts[0]) ? null : parts[0]);
+                }
+                int colon = value.indexOf(':');
+                yield ContractIdentity.ofRest(colon < 0 ? "*" : value.substring(0, colon),
+                        colon < 0 ? value : value.substring(colon + 1));
+            }
             case CONFIG -> ContractIdentity.ofConfig(value);
             case CACHE -> ContractIdentity.ofCache(value);
             case DATABASE -> ContractIdentity.ofDatabase(value);
             case STRING_FORMAT -> ContractIdentity.ofStringFormat(value);
         };
     }
+    private static boolean looksLikeHttpMethod(String part) {
+        if (part == null || part.isBlank()) return false;
+        return switch (part.toUpperCase(java.util.Locale.ROOT)) {
+            case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "*" -> true;
+            default -> false;
+        };
+    }
+
     private <T> T parseMap(String json, TypeReference<T> type) {
         try { return mapper.readValue(json, type); } catch(Exception e) { throw new IllegalStateException("invalid persisted contract index JSON",e); }
     }

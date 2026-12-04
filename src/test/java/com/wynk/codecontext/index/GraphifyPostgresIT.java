@@ -324,7 +324,8 @@ class GraphifyPostgresIT {
             var response=request(java.util.Map.of("jsonrpc","2.0","id",sequence++,"method","tools/call","params",java.util.Map.of("name","semantic_search","arguments",java.util.Map.of("query","whether a paid transaction can be refunded when it has not been cancelled","repository",repository,"limit",10))));
             org.junit.jupiter.api.Assertions.assertFalse(response.path("result").path("isError").asBoolean(false),response.toString());
             var structured=response.path("result").path("structuredContent");
-            return structured.isArray()?structured:json.readTree(response.path("result").path("content").path(0).path("text").asText());
+            if(structured.isArray()||structured.isObject())return structured;
+            return json.readTree(response.path("result").path("content").path(0).path("text").asText());
         }
     }
 

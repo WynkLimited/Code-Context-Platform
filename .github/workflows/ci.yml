@@ -154,7 +154,21 @@ jobs:
           "$RUNNER_TEMP/graphify/bin/pip" install --no-cache-dir 'graphifyy[ollama]==0.9.118'
           echo "$RUNNER_TEMP/graphify/bin" >> "$GITHUB_PATH"
           echo "GRAPHIFY_COMMAND=$RUNNER_TEMP/graphify/bin/graphify" >> "$GITHUB_ENV"
-      - name: PostgreSQL V1-V21 shared-library impact integration
+      - name: Install pinned oasdiff for contract acceptance
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/oasdiff"
+          curl -fLsS --retry 3 https://github.com/oasdiff/oasdiff/releases/download/v1.41.0/oasdiff_1.41.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/oasdiff/archive.tar.gz"
+          echo "96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7  $RUNNER_TEMP/oasdiff/archive.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/oasdiff/archive.tar.gz" -C "$RUNNER_TEMP/oasdiff" oasdiff
+          echo "OASDIFF_FIXTURE_EXECUTABLE=$RUNNER_TEMP/oasdiff/oasdiff" >> "$GITHUB_ENV"
+      - name: Verify automated SCIP outbox producer path
+        run: |
+          set -euo pipefail
+          docker pull 'eclipse-temurin:21-jdk-noble@sha256:dc333cdac241f073941f043792f2a2f9b790bfe7cd98ef2843c08880986708de'
+          bash scripts/ci/verify-scip-producer-e2e.sh | tee target/scip-producer-e2e.log
+          grep -q SCIP_PRODUCER_E2E_OK target/scip-producer-e2e.log
+      - name: PostgreSQL V1-V32 shared-library impact integration
         run: |
           set -o pipefail
           mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify 2>&1 | tee target/postgres-integration-maven.log
@@ -192,14 +206,17 @@ jobs:
           expected = {"indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp",
                       "indexesKotlinProviderPersistsAbiAndReturnsExactCrossLanguageImpactThroughMcp",
                       "demotesAmbiguousRestProvidersAndResolvesWhenOneProviderRemains",
-                      "updatesRepositoryIdentityBranchUrlAndOwnershipAndReturnsOnlyCurrentSourceThroughHttpMcp"}
-          if len(cases) != 4 or passed != 4 or {case.get("name") for case in cases} != expected or failures != 0 or errors != 0 or skipped != 0:
+                      "updatesRepositoryIdentityBranchUrlAndOwnershipAndReturnsOnlyCurrentSourceThroughHttpMcp",
+                      "servesAnIsolatedCommitThroughAuthenticatedMcpWithoutChangingDefaultPublication",
+                      "coalescesByBuildIntentAndKeepsForceRebuildDistinct",
+                      "publishesTextEarlyWhileLaterAnalysisContinuesAndRetainsPriorSha"}
+          if len(cases) != len(expected) or passed != len(expected) or {case.get("name") for case in cases} != expected or failures != 0 or errors != 0 or skipped != 0:
               print(f"Acceptance gate failed: tests={len(cases)} passed={passed} failures={failures} errors={errors} skipped={skipped}", file=sys.stderr)
               sys.exit(1)
           summary = ("## PostgreSQL acceptance: PASS\n\n"
                      f"`SharedLibraryImpactPostgresIT`: {passed} passed, {failures} failures, "
                      f"{errors} errors, {skipped} skipped "
-                     f"(Java Money provider + Kotlin Amount provider + REST ambiguity + repository lifecycle).\n\n"
+                     f"(Java/Kotlin impact + REST ambiguity + lifecycle + isolated MCP + intent coalesce + early text).\n\n"
                      f"Branch: `{os.environ['GITHUB_REF_NAME']}`  \nCommit: `{os.environ['GITHUB_SHA']}`\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(summary)

@@ -25,3 +25,17 @@ metadata: {name: postgres-data, namespace: code-context}
 spec:
   accessModes: [ReadWriteOnce]
   resources: {requests: {storage: 100Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: scip-inbox, namespace: code-context}
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 50Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: scip-outbox, namespace: code-context}
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 20Gi}}

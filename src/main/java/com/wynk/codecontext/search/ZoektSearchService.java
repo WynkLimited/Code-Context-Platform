@@ -56,7 +56,19 @@ public class ZoektSearchService {
         metrics.searchRequest();
         validateQuery(query);
         String team = authenticatedTeam();
-        List<RepositoryRecord> allowed = repositories.findAccessible(team);
+        return search(query, team, repositories.findAccessible(team), null);
+    }
+
+    public String search(String query, String repository, String commit) {
+        metrics.searchRequest();
+        validateQuery(query);
+        String team = authenticatedTeam();
+        var allowed = repositories.findAccessible(team).stream().filter(repo -> repo.key().equals(repository))
+                .findFirst().orElseThrow(() -> new SecurityException("repository not found or access denied"));
+        return search(query, team, List.of(allowed), commit);
+    }
+
+    private String search(String query, String team, List<RepositoryRecord> allowed, String requestedCommit) {
         if (allowed.size() > MAX_REPOSITORIES_PER_QUERY) {
             throw new IllegalStateException("search scope exceeds the configured repository limit");
         }
@@ -64,17 +76,27 @@ public class ZoektSearchService {
         var root = json.createObjectNode();
         var results = root.putArray("results");
         var errors = root.putArray("errors");
+        int skippedUnavailable = 0;
         for (RepositoryRecord repo : allowed) {
-            var generation = repositories.currentGeneration(repo.id());
-            var commit = repositories.currentCommit(repo.id());
-            if (generation.isEmpty() || commit.isEmpty()) continue;
+            // Text search uses the text-ready pointer so a push is searchable before slower analysis finishes.
+            var revision = repositories.resolveGeneration(team, repo.id(), requestedCommit, RepositoryStore.Capability.TEXT);
+            if (revision.isEmpty()) {
+                skippedUnavailable++;
+                var entry = errors.addObject();
+                entry.put("repository", repo.key());
+                if (requestedCommit != null) entry.put("requestedCommit", requestedCommit);
+                entry.put("status", "REVISION_UNAVAILABLE");
+                continue;
+            }
 
-            String generationName = repo.key() + "@" + generation.get();
+            String generationName = repo.key() + "@" + revision.get().generation();
+            String commit = revision.get().commit();
             String restrictedQuery = "(" + query + ") repo:^" + regexLiteral(generationName) + "$";
             try {
+                // MaxWallTime is nanoseconds; keep Zoekt under the 300 ms tool latency budget.
                 var request = java.util.Map.of("Q", restrictedQuery, "Opts", java.util.Map.of(
                         "MaxDocDisplayCount", 50, "MaxMatchDisplayCount", 200,
-                        "NumContextLines", 2, "MaxWallTime", 5_000_000_000L));
+                        "NumContextLines", 2, "MaxWallTime", 300_000_000L));
                 JsonNode response = zoekt.post().uri("/api/search").contentType(MediaType.APPLICATION_JSON)
                         .body(request).exchange((httpRequest, httpResponse) -> {
                             if (httpResponse.getStatusCode().isError()) {
@@ -92,16 +114,27 @@ public class ZoektSearchService {
                         });
                 var entry = results.addObject();
                 entry.put("repository", repo.key());
-                entry.put("commit", commit.get());
+                entry.put("commit", commit);
+                entry.put("generation", revision.get().generation().toString());
+                var resolved = entry.putObject("resolvedRevision");
+                resolved.put("commit", commit);
+                resolved.put("generation", revision.get().generation().toString());
                 entry.set("matches", response);
             } catch (Exception failure) {
+                metrics.dependencyFailure("zoekt");
                 var entry = errors.addObject();
                 entry.put("repository", repo.key());
-                entry.put("commit", commit.get());
+                entry.put("commit", commit);
                 entry.put("status", "UNAVAILABLE");
             }
         }
-        root.put("status", errors.isEmpty() ? "COMPLETE" : results.isEmpty() ? "FAILED" : "PARTIAL");
+        // Never report COMPLETE when authorized repos lacked a searchable generation or Zoekt failed.
+        if (errors.isEmpty()) root.put("status", "COMPLETE");
+        else if (results.isEmpty()) root.put("status", skippedUnavailable == allowed.size() ? "NOT_INDEXED" : "FAILED");
+        else root.put("status", "PARTIAL");
+        root.put("coverage", root.path("status").asText());
+        root.put("provenance", "ZOEKT");
+        root.put("truncated", false);
         return json.writeValueAsString(root);
     }
 
@@ -149,9 +182,9 @@ public class ZoektSearchService {
     }
 
     private static RestClient.Builder defaultBuilder() {
-        var client = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        var client = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofMillis(500)).build();
         var requestFactory = new JdkClientHttpRequestFactory(client);
-        requestFactory.setReadTimeout(Duration.ofSeconds(8));
+        requestFactory.setReadTimeout(Duration.ofMillis(400));
         return RestClient.builder().requestFactory(requestFactory);
     }
 }

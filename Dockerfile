@@ -22,7 +22,12 @@ COPY --from=build /build/target/code-context-platform-0.1.0-SNAPSHOT.jar /app/ap
 COPY --from=zoekt-tools /usr/local/bin/zoekt-git-index /usr/local/bin/zoekt-git-index
 COPY --from=zoekt-tools /usr/local/bin/zoekt-local-sync /usr/local/bin/zoekt-local-sync
 COPY scripts/container-entrypoint.sh /usr/local/bin/container-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/container-entrypoint.sh
+COPY scripts/ci/run-isolated-kotlinc.sh /opt/ccp/bin/run-isolated-kotlinc.sh
+COPY scripts/ci/run-isolated-scip-java.sh /opt/ccp/bin/run-isolated-scip-java.sh
+COPY scripts/ci/scip-outbox-producer.sh /opt/ccp/bin/scip-outbox-producer.sh
+RUN chmod 0755 /usr/local/bin/container-entrypoint.sh /opt/ccp/bin/run-isolated-kotlinc.sh /opt/ccp/bin/run-isolated-scip-java.sh /opt/ccp/bin/scip-outbox-producer.sh
+ENV CCP_ISOLATED_KOTLINC_SCRIPT=/opt/ccp/bin/run-isolated-kotlinc.sh
+ENV KOTLIN_COMPILER_ISOLATION=required
 ENV PATH="/opt/graphify/bin:/usr/local/bin:${PATH}"
 USER 10001:10001
 EXPOSE 8080

@@ -4,6 +4,7 @@ import org.springframework.asm.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.jar.JarFile;
 import java.io.*;
 import static com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnalyzer.*;
@@ -12,11 +13,40 @@ import static com.wynk.codecontext.port.contract.source.JavaSemanticCallSiteAnal
 public final class KotlinJvmSemanticAnalyzer {
     private static final java.util.concurrent.Semaphore COMPILATIONS = new java.util.concurrent.Semaphore(2, true);
     private final String compiler;
-    public KotlinJvmSemanticAnalyzer() { this(System.getenv().getOrDefault("KOTLIN_COMPILER","kotlinc")); }
-    public KotlinJvmSemanticAnalyzer(String compiler) { this.compiler=compiler; }
+    private final Isolation isolation;
+    private final BooleanSupplier dockerAvailable;
+
+    public enum Isolation {
+        /** Local/tests only: in-process kotlinc with scrubbed env. Not OS-level isolation. */
+        PROCESS,
+        /** Prefer the pinned Docker runner; never fall back to PROCESS. */
+        DOCKER,
+        /** Production: refuse analysis when mandatory OS/container isolation is unavailable. */
+        REQUIRED
+    }
+
+    public KotlinJvmSemanticAnalyzer() { this(System.getenv().getOrDefault("KOTLIN_COMPILER","kotlinc"), Isolation.PROCESS); }
+    public KotlinJvmSemanticAnalyzer(String compiler) { this(compiler, Isolation.PROCESS); }
+    public KotlinJvmSemanticAnalyzer(String compiler, Isolation isolation) {
+        this(compiler, isolation, KotlinJvmSemanticAnalyzer::probeDocker);
+    }
+    KotlinJvmSemanticAnalyzer(String compiler, Isolation isolation, BooleanSupplier dockerAvailable) {
+        this.compiler=compiler;
+        this.isolation=isolation==null?Isolation.PROCESS:isolation;
+        this.dockerAvailable=dockerAvailable==null?KotlinJvmSemanticAnalyzer::probeDocker:dockerAvailable;
+    }
     public record Declaration(String file,MethodSymbol symbol) {}
     public record Invocation(String file,CallSite call) {}
     public record Result(boolean complete,Path jar,List<Declaration> declarations,List<Invocation> calls,String diagnostic) {}
+
+    public static Isolation isolationMode(String configured) {
+        if(configured==null||configured.isBlank())return Isolation.PROCESS;
+        return switch(configured.trim().toLowerCase(Locale.ROOT)) {
+            case "docker" -> Isolation.DOCKER;
+            case "required" -> Isolation.REQUIRED;
+            default -> Isolation.PROCESS;
+        };
+    }
 
     public Result analyze(Path snapshot,List<Path> sources,List<Path> dependencies,Path output) throws Exception {
         if(sources.stream().noneMatch(p->p.toString().endsWith(".kt")))return new Result(true,null,List.of(),List.of(),"");
@@ -32,6 +62,17 @@ public final class KotlinJvmSemanticAnalyzer {
             if(!Files.isRegularFile(dependency)||Files.isSymbolicLink(dependency)||!dependency.toString().endsWith(".jar"))
                 throw new IllegalArgumentException("compiler classpath must contain approved regular jars");
         }
+        if(isolation!=Isolation.PROCESS) {
+            // Heap/timeout scrubbing alone is not OS isolation. Production must not fall back.
+            Path script=isolatedScript();
+            boolean externalClasspath=dependencies.stream().anyMatch(dependency->{
+                try { return !dependency.toRealPath().startsWith(trusted); }
+                catch(IOException ignored) { return true; }
+            });
+            if(externalClasspath)return incomplete("KOTLIN_OS_ISOLATION_EXTERNAL_CLASSPATH");
+            if(script==null||!dockerAvailable.getAsBoolean())return incomplete("KOTLIN_OS_ISOLATION_UNAVAILABLE");
+            return analyzeIsolated(snapshot,sources,dependencies,output,script);
+        }
         Path jar=output.resolve("kotlin-analysis.jar");
         var command=new ArrayList<String>();command.add(compiler);
         for(Path source:sources) {
@@ -44,6 +85,57 @@ public final class KotlinJvmSemanticAnalyzer {
         if(!COMPILATIONS.tryAcquire(30,TimeUnit.SECONDS))return incomplete("KOTLIN_COMPILER_CAPACITY_EXCEEDED");
         try { return compile(snapshot,sources,jar,command); }
         finally { COMPILATIONS.release(); }
+    }
+
+    static void configureEnvironment(Map<String,String> environment) {
+        // A compiler JVM must never inherit credentials or JVM injection options from the app.
+        com.wynk.codecontext.security.SubprocessHardening.scrubEnvironment(environment);
+        var allowed=new HashMap<String,String>();
+        for(String key:List.of("PATH","JAVA_HOME","SystemRoot","TMPDIR","TMP","TEMP"))
+            if(environment.containsKey(key))allowed.put(key,environment.get(key));
+        environment.clear(); environment.putAll(allowed);
+        environment.put("JAVA_OPTS","-Xmx512m -Dfile.encoding=UTF-8");
+        environment.put("LANG","C.UTF-8");
+    }
+
+    private Result analyzeIsolated(Path snapshot,List<Path> sources,List<Path> dependencies,Path output,Path script) throws Exception {
+        Path jar=output.resolve("kotlin-analysis.jar");
+        var command=new ArrayList<String>();
+        command.add("bash");
+        command.add(script.toAbsolutePath().toString());
+        Path kotlinHome=Path.of(compiler).toAbsolutePath().normalize();
+        if(kotlinHome.getFileName()!=null&&kotlinHome.getFileName().toString().equals("kotlinc"))kotlinHome=kotlinHome.getParent()==null?kotlinHome:kotlinHome.getParent().getParent();
+        command.add(kotlinHome.toString());
+        command.add(jar.toAbsolutePath().toString());
+        for(Path source:sources) {
+            if(source.toString().endsWith(".java")||source.toString().endsWith(".kt"))
+                command.add(snapshot.relativize(source).toString().replace(File.separatorChar,'/'));
+        }
+        if(!COMPILATIONS.tryAcquire(30,TimeUnit.SECONDS))return incomplete("KOTLIN_COMPILER_CAPACITY_EXCEEDED");
+        try {
+            var builder=new ProcessBuilder(command).redirectErrorStream(true).directory(snapshot.toFile());
+            configureEnvironment(builder.environment());
+            if(!dependencies.isEmpty())
+                builder.environment().put("CCP_KOTLIN_DEPENDENCY_CLASSPATH",
+                        String.join(File.pathSeparator,dependencies.stream().map(p->p.toAbsolutePath().toString()).toList()));
+            Process process=builder.start();
+            var diagnostic=new ByteArrayOutputStream();
+            Thread drain=Thread.startVirtualThread(()->{
+                try(var input=process.getInputStream()) {
+                    byte[] buffer=new byte[4096];int n;
+                    while((n=input.read(buffer))!=-1) if(diagnostic.size()<8192)diagnostic.write(buffer,0,Math.min(n,8192-diagnostic.size()));
+                }catch(IOException ignored){}
+            });
+            try {
+                if(!process.waitFor(150,TimeUnit.SECONDS))return incomplete("KOTLIN_COMPILER_TIMEOUT");
+                drain.join(2000);
+                if(process.exitValue()!=0)return incomplete("KOTLIN_OS_ISOLATION_FAILED");
+            } finally {
+                if(process.isAlive())process.destroyForcibly();
+            }
+            if(!Files.isRegularFile(jar)||Files.size(jar)==0)return incomplete("KOTLIN_OS_ISOLATION_FAILED");
+            return readJarEvidence(snapshot,sources,jar);
+        } finally { COMPILATIONS.release(); }
     }
 
     private Result compile(Path snapshot,List<Path> sources,Path jar,List<String> command) throws Exception {
@@ -73,6 +165,10 @@ public final class KotlinJvmSemanticAnalyzer {
             }
         }
         if(Files.size(jar)>256L*1024*1024)return incomplete("KOTLIN_OUTPUT_SIZE_LIMIT");
+        return readJarEvidence(snapshot,sources,jar);
+    }
+
+    private Result readJarEvidence(Path snapshot,List<Path> sources,Path jar) throws Exception {
         var files=new HashMap<String,List<String>>();
         for(Path source:sources)if(source.toString().endsWith(".kt")) {
             String text=Files.readString(source);
@@ -116,15 +212,21 @@ public final class KotlinJvmSemanticAnalyzer {
         }
         return new Result(true,jar,List.copyOf(declarations),List.copyOf(calls),"JVM bytecode evidence; inline calls and source-only types are not reconstructed");
     }
-    static void configureEnvironment(Map<String,String> environment) {
-        // A compiler JVM must never inherit credentials or JVM injection options from the app.
-        com.wynk.codecontext.security.SubprocessHardening.scrubEnvironment(environment);
-        var allowed=new HashMap<String,String>();
-        for(String key:List.of("PATH","JAVA_HOME","SystemRoot","TMPDIR","TMP","TEMP"))
-            if(environment.containsKey(key))allowed.put(key,environment.get(key));
-        environment.clear(); environment.putAll(allowed);
-        environment.put("JAVA_OPTS","-Xmx512m -Dfile.encoding=UTF-8");
-        environment.put("LANG","C.UTF-8");
+
+    private static Path isolatedScript() {
+        String configured=System.getenv().getOrDefault("CCP_ISOLATED_KOTLINC_SCRIPT","scripts/ci/run-isolated-kotlinc.sh");
+        Path path=Path.of(configured);
+        if(Files.isRegularFile(path))return path.toAbsolutePath().normalize();
+        Path cwd=Path.of("").toAbsolutePath().resolve(configured);
+        return Files.isRegularFile(cwd)?cwd.normalize():null;
+    }
+
+    static boolean probeDocker() {
+        try {
+            Process process=new ProcessBuilder("docker","info").redirectErrorStream(true).start();
+            if(!process.waitFor(5,TimeUnit.SECONDS)){process.destroyForcibly();return false;}
+            return process.exitValue()==0;
+        } catch(Exception unavailable) { return false; }
     }
 
     private static String signature(String owner,String name,String descriptor) {

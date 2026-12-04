@@ -25,6 +25,7 @@ class RepositoryLeaseProcessPostgresIT {
         assertTrue(admin.queryForObject("SELECT current_database()",String.class).endsWith("_test"));
         admin.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public");
         admin.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+        admin.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public");
         String schema="process_lease_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("CREATE SCHEMA "+schema);
         String isolatedUrl=url+(url.contains("?")?"&":"?")+"currentSchema="+schema+",public";

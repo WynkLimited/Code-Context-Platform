@@ -1,5 +1,7 @@
 # Known limitations
 
+> This inventory describes an earlier checkpoint. Use the [December 3 assessment](PRODUCTION_ACCEPTANCE_REPORT.md) and [backlog](DEVELOPMENT_BACKLOG.md) for current limitations.
+
 Honest inventory of supported vs incomplete behaviour. Do not treat undocumented gaps as supported.
 
 ## Fully / strongly supported (evidence in CI)

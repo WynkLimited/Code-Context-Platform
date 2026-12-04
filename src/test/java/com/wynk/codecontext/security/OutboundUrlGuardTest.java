@@ -72,4 +72,26 @@ class OutboundUrlGuardTest {
         RestrictedNetworkEgress.assertPermitted(InetAddress.getByName("1.1.1.1"));
         assertThrows(IllegalArgumentException.class, () -> RestrictedNetworkEgress.assertPermitted(InetAddress.getByName("127.0.0.1")));
     }
+
+    @Test void attachesApplicationControlledQueryAfterPathValidation() throws Exception {
+        var uri = OutboundUrlGuard.requireAllowlistedHttpsWithQuery(
+                "https://prometheus.example/api/v1/query_range",
+                "query=up&step=60",
+                Set.of("prometheus.example"),
+                host -> new InetAddress[]{InetAddress.getByName("1.1.1.1")});
+        assertEquals("prometheus.example", uri.getHost());
+        assertEquals("/api/v1/query_range", uri.getPath());
+        assertEquals("query=up&step=60", uri.getQuery());
+        assertThrows(IllegalArgumentException.class, () ->
+                OutboundUrlGuard.requireAllowlistedHttps(
+                        "https://prometheus.example/api/v1/query_range?query=up",
+                        Set.of("prometheus.example"),
+                        host -> new InetAddress[]{InetAddress.getByName("1.1.1.1")}));
+        assertThrows(IllegalArgumentException.class, () ->
+                OutboundUrlGuard.requireAllowlistedHttpsWithQuery(
+                        "https://prometheus.example/api/v1/query_range",
+                        "q=1#frag",
+                        Set.of("prometheus.example"),
+                        host -> new InetAddress[]{InetAddress.getByName("1.1.1.1")}));
+    }
 }

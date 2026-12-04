@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,6 +29,22 @@ class GitRepositoryManagerTest {
         assertTrue(java.content().contains("return 1"));assertFalse(java.blobSha().isBlank());
         assertTrue(manager.readFileAtRevision(clone,commit,"src/Hello.java",1000).contains("return 1"));
         assertThrows(IllegalArgumentException.class,()->manager.readFileAtRevision(clone,commit,"../../etc/passwd",1000));
+        String replaced;
+        try (Git upstream=Git.open(source.toFile())) {
+            upstream.checkout().setOrphan(true).setName("rewrite").call();
+            Files.writeString(source.resolve("src/Hello.java"),"class Hello { int run(){ return 2; } }\n");
+            upstream.add().addFilepattern(".").call();
+            var replacement=upstream.commit().setMessage("force push fixture")
+                    .setAuthor("test","test@example.com").setCommitter("test","test@example.com").call();
+            assertEquals(0,replacement.getParentCount());
+            var main=upstream.getRepository().updateRef("refs/heads/main");
+            main.setNewObjectId(replacement);
+            assertEquals(org.eclipse.jgit.lib.RefUpdate.Result.FORCED,main.forceUpdate());
+            replaced=replacement.name();
+        }
+        assertEquals(replaced,manager.head(manager.sync(record)));
+        assertEquals(commit,manager.requireCommit(clone,commit));
+        assertTrue(manager.readFileAtRevision(clone,commit,"src/Hello.java",1000).contains("return 1"));
         try(Git altered=Git.open(clone.toFile())) {
             var config=altered.getRepository().getConfig();
             config.setString("remote","origin","url","https://127.0.0.1/private/repo");
@@ -62,5 +79,24 @@ class GitRepositoryManagerTest {
         assertThrows(IllegalArgumentException.class,()->manager.verifyAccessAndBranch(source.toUri().toString(),"main"));
         assertThrows(IllegalArgumentException.class,()->manager.verifyAccessAndBranch(source.toUri().toString(),"../bad"));
         assertFalse(Files.exists(temp.resolve("mirrors")),"read-only discovery must not publish a mirror");
+    }
+
+    @Test void codeOwnersUsesLastMatchAndNestedPathPrecedence() {
+        String rules = """
+                * @fixture/global
+                [Owners]
+                /src/ @fixture/src
+                /src/main/java/ @fixture/runtime
+                !/src/main/java/secret/ @fixture/secret
+                """;
+        var nested = GitRepositoryManager.applyOwnershipRules("CODEOWNERS", "src/main/java/org/App.java", rules);
+        assertEquals("DECLARED_CODE_OWNERS", nested.status());
+        assertEquals("/src/main/java/", nested.pattern());
+        assertEquals(List.of("@fixture/runtime"), nested.owners());
+        assertEquals(1, nested.unsupportedRules());
+        var unmatched = GitRepositoryManager.applyOwnershipRules("CODEOWNERS", "docs/README.md", rules);
+        assertEquals("DECLARED_CODE_OWNERS", unmatched.status());
+        assertEquals("*", unmatched.pattern());
+        assertEquals(List.of("@fixture/global"), unmatched.owners());
     }
 }

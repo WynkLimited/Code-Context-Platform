@@ -38,8 +38,8 @@ class RestContractExtractorTest {
         var extractor = extractor();
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals("rest:GET:/campaigns/{id}", extractor.extractExports(repo).get(0).canonicalKey());
-        assertEquals("rest:GET:/campaigns/{id}", extractor.extractImports(repo).get(0).canonicalKey());
+        assertEquals("rest:r:GET:/campaigns/{id}", extractor.extractExports(repo).get(0).canonicalKey());
+        assertEquals("rest:_:GET:/campaigns/{id}", extractor.extractImports(repo).get(0).canonicalKey());
         var export = extractor.extractExports(repo).get(0);
         assertEquals("EXPORT", export.metadata().get(ContractEntryMetadata.EXPORT_ROLE));
         assertTrue(export.metadata().containsKey(ContractEntryMetadata.STABLE_SYMBOL_ID));
@@ -60,7 +60,7 @@ class RestContractExtractorTest {
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
         var export = extractor.extractExports(repo).get(0);
-        assertEquals("rest:GET:/campaign/{id}", export.canonicalKey());
+        assertEquals("rest:r:GET:/campaign/{id}", export.canonicalKey());
         assertTrue(export.metadata().get("signature").toString().startsWith("restOp{"),
                 export.metadata().get("signature").toString());
     }
@@ -119,8 +119,8 @@ class RestContractExtractorTest {
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
         var exports = extractor().extractExports(repo);
-        var get = exports.stream().filter(e -> e.canonicalKey().equals("rest:GET:/campaign/{id}")).findFirst().orElseThrow();
-        var post = exports.stream().filter(e -> e.canonicalKey().equals("rest:POST:/campaign")).findFirst().orElseThrow();
+        var get = exports.stream().filter(e -> e.canonicalKey().equals("rest:r:GET:/campaign/{id}")).findFirst().orElseThrow();
+        var post = exports.stream().filter(e -> e.canonicalKey().equals("rest:r:POST:/campaign")).findFirst().orElseThrow();
 
         assertTrue(get.metadata().get("signature").toString().startsWith("restOp{"), get.metadata().get("signature").toString());
         assertTrue(get.metadata().get("signature").toString().contains("path:id:required:string"), get.metadata().toString());
@@ -199,8 +199,8 @@ class RestContractExtractorTest {
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
         var exports = extractor().extractExports(repo);
-        var get = exports.stream().filter(e -> e.canonicalKey().equals("rest:GET:/campaign/{id}")).findFirst().orElseThrow();
-        var post = exports.stream().filter(e -> e.canonicalKey().equals("rest:POST:/campaign")).findFirst().orElseThrow();
+        var get = exports.stream().filter(e -> e.canonicalKey().equals("rest:r:GET:/campaign/{id}")).findFirst().orElseThrow();
+        var post = exports.stream().filter(e -> e.canonicalKey().equals("rest:r:POST:/campaign")).findFirst().orElseThrow();
 
         assertTrue(get.metadata().get("signature").toString().startsWith("restOp{"), get.metadata().get("signature").toString());
         assertTrue(get.metadata().get("signature").toString().contains("path:id:required:string"), get.metadata().toString());
@@ -366,7 +366,7 @@ class RestContractExtractorTest {
                 class CampaignResource { @GetMapping("/{id}") Object get() { return null; } }
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
-        assertEquals("rest:GET:/campaigns/{id}", extractor().extractExports(repo).get(0).canonicalKey());
+        assertEquals("rest:r:GET:/campaigns/{id}", extractor().extractExports(repo).get(0).canonicalKey());
     }
 
     @Test
@@ -375,7 +375,7 @@ class RestContractExtractorTest {
         Files.writeString(root.resolve("client.go"), "http.Post(\"https://catalog.internal/orders\", \"application/json\", body)");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(java.util.Set.of("rest:GET:/items/42", "rest:POST:/orders"),
+        assertEquals(java.util.Set.of("rest:_:GET:/items/42", "rest:_:POST:/orders"),
                 extractor().extractImports(repo).stream()
                         .map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
@@ -398,9 +398,9 @@ class RestContractExtractorTest {
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(java.util.Set.of("rest:GET:/campaigns/{id}"), extractor().extractExports(repo)
+        assertEquals(java.util.Set.of("rest:r:GET:/campaigns/{id}"), extractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(java.util.Set.of("rest:GET:/campaigns/{id}", "rest:DELETE:/campaigns/{id}"),
+        assertEquals(java.util.Set.of("rest:_:GET:/campaigns/{id}", "rest:_:DELETE:/campaigns/{id}"),
                 extractor().extractImports(repo).stream()
                         .map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
@@ -425,7 +425,7 @@ class RestContractExtractorTest {
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(java.util.Set.of("rest:GET:/campaigns/{id}"), extractor().extractExports(repo)
+        assertEquals(java.util.Set.of("rest:r:GET:/campaigns/{id}"), extractor().extractExports(repo)
                 .stream().map(e -> e.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
         assertTrue(extractor().extractImports(repo).isEmpty());
     }
@@ -441,7 +441,7 @@ class RestContractExtractorTest {
                 }
                 """);
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
-        assertEquals("rest:GET:/campaign/{id}",
+        assertEquals("rest:r:GET:/campaign/{id}",
                 extractor().extractExports(repo).get(0).canonicalKey());
     }
 
@@ -451,7 +451,7 @@ class RestContractExtractorTest {
         Files.writeString(root.resolve("Client.cs"), "await httpClient.PostAsync(\"/orders\", content);");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(java.util.Set.of("rest:DELETE:/items", "rest:POST:/orders"),
+        assertEquals(java.util.Set.of("rest:_:DELETE:/items", "rest:_:POST:/orders"),
                 extractor().extractImports(repo).stream()
                         .map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
@@ -461,7 +461,7 @@ class RestContractExtractorTest {
         Files.writeString(root.resolve("client.rs"), "client.patch(\"https://catalog.internal/items/7\").send().await;");
         var repo = new RepositoryContext("o", "r", "a".repeat(40), "main", root);
 
-        assertEquals(java.util.Set.of("rest:PATCH:/items/7"), extractor().extractImports(repo)
+        assertEquals(java.util.Set.of("rest:_:PATCH:/items/7"), extractor().extractImports(repo)
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 

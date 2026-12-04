@@ -151,6 +151,7 @@ class ApplicationReplicaConsistencyPostgresIT {
             assertTrue(admin.queryForObject("SELECT current_database()",String.class).endsWith("_test"));
             admin.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public");
             admin.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+            admin.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public");
             admin.execute("CREATE SCHEMA "+schema);
             schemaCreated=true;
         }
@@ -168,7 +169,8 @@ class ApplicationReplicaConsistencyPostgresIT {
                     "SPRING_FLYWAY_DEFAULT_SCHEMA",schema,"CODE_CONTEXT_API_KEYS","replica=replica-integration-token"));
             env.putAll(Map.of("CODE_CONTEXT_ADMIN_API_KEYS","admin=replica-admin-token","REPOSITORY_ROOT",root.resolve("mirrors").toString(),
                     "LOCAL_GIT_ROOT",root.resolve("sources").toString(),"MAX_INDEX_CONCURRENCY","1","INDEX_POLL_MS","100",
-                    "GRAPHIFY_ENABLED","false","GENERATION_GC_POLL_MS","3600000","CONTRACT_REFRESH_POLL_MS","3600000"));
+                    "GRAPHIFY_ENABLED","false","GENERATION_GC_POLL_MS","3600000","CONTRACT_REFRESH_POLL_MS","3600000",
+                    "INDEX_REBUILD_POLL_MS","3600000"));
             for(var entry:Map.of("ZOEKT_INDEXER","zoekt-git-index","ZOEKT_CLEANER","zoekt-local-sync","ZOEKT_INDEX_ROOT",root.resolve("index").toString(),
                     "ZOEKT_WEB_SERVER","http://localhost:6070","OLLAMA_BASE_URL","http://localhost:11434","EMBEDDING_MODEL","qwen3-embedding:0.6b").entrySet())
                 env.put(entry.getKey(),System.getenv().getOrDefault(entry.getKey(),entry.getValue()));
@@ -226,9 +228,13 @@ class ApplicationReplicaConsistencyPostgresIT {
             connection.protocol=initialized.path("result").path("protocolVersion").asText();assertFalse(connection.protocol.isBlank());assertNotNull(connection.session);
             connection.post(Map.of("jsonrpc","2.0","method","notifications/initialized"));
             var listed=connection.post(Map.of("jsonrpc","2.0","id",connection.sequence++,"method","tools/list"));
-            assertEquals(6,listed.path("result").path("tools").size(),listed.toString());
-            var names=new HashSet<String>();listed.path("result").path("tools").forEach(tool->names.add(tool.path("name").asText()));
-            assertEquals(Set.of("search_code","read_file","find_symbol","get_neighbors","semantic_search","impact_analysis"),names);
+            var registered=listed.path("result").path("tools");
+            var names=new HashSet<String>();
+            registered.forEach(tool -> names.add(tool.path("name").asText()));
+            var expected=Set.of("search","read","symbol","neighbors","semantic_search","impact",
+                    "history","contract_diff","pr_context","incident_context","search_code","read_file","find_symbol","get_neighbors","impact_analysis");
+            assertEquals(expected.size(),registered.size(),listed.toString());
+            assertEquals(expected,names,listed.toString());
             return connection;
         }
         void read(String commit,String marker) throws Exception {

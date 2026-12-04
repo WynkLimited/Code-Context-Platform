@@ -148,18 +148,44 @@ public final class ContractModels {
                     blankToNull(version), ContractType.MAVEN.id() + ":" + groupId + ":" + artifactId);
         }
 
-        /** A Kafka topic: {@code kafka:<topic>}. */
+        /** A Kafka topic: {@code kafka:<environment|_>:<topic>}. */
         public static ContractIdentity ofKafka(String topic) {
-            return new ContractIdentity(ContractType.KAFKA, null, topic, null, null,
-                    ContractType.KAFKA.id() + ":" + topic);
+            return ofKafka(topic, null);
         }
 
-        /** A REST endpoint: {@code rest:<METHOD>:<path>}. */
+        /** A REST endpoint: {@code rest:<service|_>:<METHOD>:<path>}. */
         public static ContractIdentity ofRest(String httpMethod, String path) {
+            return ofRest(httpMethod, path, null);
+        }
+
+        /**
+         * REST identity pinned to the owning or target service when known.
+         * Unknown service uses {@code _} so method+path alone cannot join distinct services incorrectly.
+         */
+        public static ContractIdentity ofRest(String httpMethod, String path, String targetService) {
             String method = httpMethod == null ? "" : httpMethod.strip().toUpperCase(Locale.ROOT);
             String normalizedPath = normalizePath(path);
-            return new ContractIdentity(ContractType.REST, null, normalizedPath, method, null,
-                    ContractType.REST.id() + ":" + method + ":" + normalizedPath);
+            String service = blankToNull(targetService);
+            if (service != null) {
+                service = service.strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "-");
+                if (service.isBlank()) service = null;
+            }
+            String servicePart = service == null ? "_" : service;
+            return new ContractIdentity(ContractType.REST, service, normalizedPath, method, null,
+                    ContractType.REST.id() + ":" + servicePart + ":" + method + ":" + normalizedPath);
+        }
+
+        /** Kafka topic: {@code kafka:<environment|_>:<topic>}. */
+        public static ContractIdentity ofKafka(String topic, String environment) {
+            String normalizedTopic = topic == null ? "" : topic.strip();
+            String env = blankToNull(environment);
+            if (env != null) {
+                env = env.strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "-");
+                if (env.isBlank()) env = null;
+            }
+            String envPart = env == null ? "_" : env;
+            return new ContractIdentity(ContractType.KAFKA, env, normalizedTopic, null, null,
+                    ContractType.KAFKA.id() + ":" + envPart + ":" + normalizedTopic);
         }
 
         /** A language enum shared across repository boundaries. */

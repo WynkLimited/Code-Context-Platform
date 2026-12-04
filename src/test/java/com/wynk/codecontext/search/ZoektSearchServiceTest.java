@@ -45,6 +45,7 @@ class ZoektSearchServiceTest {
             assertTrue(query.contains("repo:^fixture/common\\.library@" + GENERATION_ID + "$"), query);
             assertEquals(50, requestBody.path("Opts").path("MaxDocDisplayCount").asInt());
             assertEquals(200, requestBody.path("Opts").path("MaxMatchDisplayCount").asInt());
+            assertEquals(300_000_000L, requestBody.path("Opts").path("MaxWallTime").asLong());
         }).andRespond(withSuccess("{\"Result\":{\"Files\":[{\"FileName\":\"src/Main.java\"}]}}", MediaType.APPLICATION_JSON));
 
         var service = new ZoektSearchService(properties(), repositories(), JsonMapper.builder().build(), builder);
@@ -83,6 +84,32 @@ class ZoektSearchServiceTest {
         assertEquals("COMPLETE", response.path("status").asText());
         assertTrue(response.path("results").isEmpty());
         assertTrue(response.path("errors").isEmpty());
+        server.verify();
+    }
+
+    @Test
+    void reportsNotIndexedWhenAuthorizedRepositoryLacksTextReadyGeneration() throws Exception {
+        RepositoryRecord allowed = new RepositoryRecord(REPOSITORY_ID, "fixture", "common.library", "", "team-a",
+                "main", "LIBRARY", "/repos/fixture/common.library");
+        var empty = new RepositoryStore(new JdbcTemplate()) {
+            @Override public List<RepositoryRecord> findAccessible(String team) {
+                return "team-a".equals(team) ? List.of(allowed) : List.of();
+            }
+            @Override public Optional<GenerationRevision> resolveGeneration(String team, UUID repositoryId, String commit, Capability capability) {
+                assertEquals(Capability.TEXT, capability);
+                return Optional.empty();
+            }
+        };
+        var builder = RestClient.builder().baseUrl("http://localhost:6070");
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var service = new ZoektSearchService(properties(), empty, JsonMapper.builder().build(), builder);
+        authenticate("team-a");
+
+        var response = JsonMapper.builder().build().readTree(service.search("Money"));
+
+        assertEquals("NOT_INDEXED", response.path("status").asText());
+        assertTrue(response.path("results").isEmpty());
+        assertEquals("REVISION_UNAVAILABLE", response.path("errors").get(0).path("status").asText());
         server.verify();
     }
 
@@ -157,13 +184,11 @@ class ZoektSearchServiceTest {
             @Override public List<RepositoryRecord> findAccessible(String team) {
                 return "team-a".equals(team) ? List.of(allowed) : List.of();
             }
-            @Override public Optional<UUID> currentGeneration(UUID repositoryId) {
-                assertEquals(REPOSITORY_ID, repositoryId);
-                return Optional.of(GENERATION_ID);
-            }
-            @Override public Optional<String> currentCommit(UUID repositoryId) {
-                assertEquals(REPOSITORY_ID, repositoryId);
-                return Optional.of(COMMIT);
+            @Override public Optional<GenerationRevision> resolveGeneration(String team, UUID repositoryId, String commit, Capability capability) {
+                assertEquals("team-a",team);
+                assertEquals(REPOSITORY_ID,repositoryId);
+                return commit == null || COMMIT.equals(commit)
+                        ? Optional.of(new GenerationRevision(GENERATION_ID,COMMIT)) : Optional.empty();
             }
         };
     }

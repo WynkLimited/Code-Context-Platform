@@ -93,6 +93,20 @@ class KotlinJvmSemanticAnalyzerTest {
         assertEquals("-Xmx512m -Dfile.encoding=UTF-8",environment.get("JAVA_OPTS"));
     }
 
+    @Test void requiredIsolationFailsClosedWithoutDockerRatherThanFallingBackToProcess() throws Exception {
+        Path source=root.resolve("Safe.kt");
+        Files.writeString(source,"package fixture\nfun safe()=1");
+        var analyzer=new KotlinJvmSemanticAnalyzer(
+                System.getenv().getOrDefault("KOTLIN_COMPILER",Path.of("target/kotlinc/bin/kotlinc").toAbsolutePath().toString()),
+                KotlinJvmSemanticAnalyzer.Isolation.REQUIRED,
+                ()->false);
+        var result=analyzer.analyze(root,List.of(source),List.of(),root.resolve("isolated-out"));
+        assertFalse(result.complete());
+        assertEquals("KOTLIN_OS_ISOLATION_UNAVAILABLE",result.diagnostic());
+        assertTrue(result.calls().isEmpty());
+        assertTrue(result.declarations().isEmpty());
+    }
+
     @Test void metadataVisibilityAndBinaryDescriptorsDistinguishInternalAndExportedAbi() throws Exception {
         Path source=root.resolve("Library.kt");
         Files.writeString(source,"package lib\nclass Library(val title:String) { fun convert(s:String):String=s; fun convert(n:Int)=n; internal fun secret()=1; private fun hidden()=2 }\nfun String.decorate()=this\ninternal fun privateToModule()=1");

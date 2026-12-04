@@ -1,5 +1,7 @@
 # Security assessment
 
+> This security snapshot describes an earlier checkpoint. Use the [current assessment](PRODUCTION_ACCEPTANCE_REPORT.md) and [security acceptance gates](RELEASE_CHECKLIST.md#production-like-acceptance-gates) for the candidate.
+
 **Status: PARTIAL — NOT a production security sign-off**
 
 ## Authenticated surfaces

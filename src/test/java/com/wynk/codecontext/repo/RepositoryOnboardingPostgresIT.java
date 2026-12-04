@@ -54,7 +54,7 @@ class RepositoryOnboardingPostgresIT {
                         if(method.equals("GET"))return json.readTree(created.get()?"[{\"id\":91,\"config\":{\"url\":\"https://context.example/webhooks/github/acme/library\"}}]":"[]");
                         mutations.incrementAndGet();
                         if(method.equals("POST")){creates.incrementAndGet();created.set(true);throw new java.io.IOException("simulated lost provider response");}
-                        return json.readTree("{\"id\":91,\"active\":true,\"events\":[\"push\"],\"config\":{\"url\":\"https://context.example/webhooks/github/acme/library\"}}");
+                        return json.readTree("{\"id\":91,\"active\":true,\"events\":[\"push\",\"pull_request\"],\"config\":{\"url\":\"https://context.example/webhooks/github/acme/library\"}}");
                     };
             var client=new GitHubWebhookClient(props,json,new GitHubWebhookClient.Settings("fixture-webhook-token","https://api.github.com","api.github.com","https://context.example"),
                     provider,host->new InetAddress[]{InetAddress.getByName("203.0.113.10")});

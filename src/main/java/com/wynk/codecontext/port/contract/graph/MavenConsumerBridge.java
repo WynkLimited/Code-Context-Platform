@@ -39,10 +39,36 @@ public final class MavenConsumerBridge {
     }
     public static boolean consumerImports(ContractIndex consumer,List<String> keys) { return !consumerImportFiles(consumer,keys).isEmpty(); }
     private static boolean restMatches(String provider,String consumer) {
-        int p1=provider.indexOf(':'),p2=provider.indexOf(':',p1+1),c1=consumer.indexOf(':'),c2=consumer.indexOf(':',c1+1);
-        if(p1<0||p2<0||c1<0||c2<0)return provider.equals(consumer);
-        String pm=provider.substring(p1+1,p2),cm=consumer.substring(c1+1,c2);
-        return provider.substring(p2+1).equals(consumer.substring(c2+1))&&(pm.equals("*")||cm.equals("*")||pm.equals(cm));
+        if(provider.equals(consumer))return true;
+        String[] p=restParts(provider),c=restParts(consumer);
+        if(p==null||c==null)return false;
+        // parts: [serviceOrEmpty, METHOD, path]
+        boolean methodOk=p[1].equals("*")||c[1].equals("*")||p[1].equals(c[1]);
+        boolean pathOk=p[2].equals(c[2]);
+        // Named services must match. Unresolved consumer '_' may match a resolved provider.
+        boolean serviceOk=p[0].equals(c[0])
+                || ((p[0].isEmpty()||"_".equals(p[0]))&&(c[0].isEmpty()||"_".equals(c[0])))
+                || (!"_".equals(p[0])&&!p[0].isEmpty()&&"_".equals(c[0]));
+        return methodOk&&pathOk&&serviceOk;
+    }
+    /** Parse rest:<METHOD>:<path> or rest:<service>:<METHOD>:<path>. */
+    private static String[] restParts(String key) {
+        if(key==null||!key.startsWith("rest:"))return null;
+        String body=key.substring(5);
+        String[] three=body.split(":",3);
+        if(three.length==3&&looksLikeMethod(three[1])) {
+            return new String[]{three[0].toLowerCase(Locale.ROOT),three[1].toUpperCase(Locale.ROOT),three[2]};
+        }
+        String[] two=body.split(":",2);
+        if(two.length==2)return new String[]{"",two[0].toUpperCase(Locale.ROOT),two[1]};
+        return null;
+    }
+    private static boolean looksLikeMethod(String part) {
+        if(part==null)return false;
+        return switch(part.toUpperCase(Locale.ROOT)) {
+            case "GET","POST","PUT","DELETE","PATCH","HEAD","OPTIONS","TRACE","*" -> true;
+            default -> false;
+        };
     }
     private static String normalize(String path) { return path == null ? "" : path.replace('\\','/').toLowerCase(Locale.ROOT); }
 }

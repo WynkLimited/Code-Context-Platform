@@ -1,5 +1,7 @@
 # Product feature matrix
 
+> This feature summary describes an earlier checkpoint. Use the [PRD coverage matrix](PRD_COVERAGE_MATRIX.md) for current requirement status and evidence.
+
 Statuses reflect ledger evidence. `N/A` requires justification.
 
 | Feature | Developed | Integration | E2E MCP | Security | Performance | Evidence | Status |

@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: code-context-preflight
+  namespace: code-context
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001}
+      containers:
+        - name: preflight
+          image: code-context-platform:release
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              test -x "${CCP_ISOLATED_KOTLINC_SCRIPT:-/opt/ccp/bin/run-isolated-kotlinc.sh}"
+              test -d /var/lib/code-context/repos
+              test -d /var/lib/code-context/scip-inbox
+              test -d /var/lib/code-context/scip-outbox
+              echo "preflight mounts and isolation script present"
+          envFrom: [{configMapRef: {name: code-context-config}}]
+          volumeMounts:
+            - {name: repos, mountPath: /var/lib/code-context/repos, readOnly: true}
+            - {name: scip-inbox, mountPath: /var/lib/code-context/scip-inbox, readOnly: true}
+            - {name: scip-outbox, mountPath: /var/lib/code-context/scip-outbox, readOnly: true}
+      volumes:
+        - {name: repos, persistentVolumeClaim: {claimName: repositories}}
+        - {name: scip-inbox, persistentVolumeClaim: {claimName: scip-inbox}}
+        - {name: scip-outbox, persistentVolumeClaim: {claimName: scip-outbox}}

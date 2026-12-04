@@ -1,5 +1,7 @@
 # Production readiness matrix
 
+> This matrix describes an earlier checkpoint. Use the [December 3 assessment](docs/PRODUCTION_ACCEPTANCE_REPORT.md) and [PRD coverage matrix](docs/PRD_COVERAGE_MATRIX.md) for current scope and decisions.
+
 Status reflects executed evidence in this workspace on 2026-11-24. “Implemented” means code/configuration exists; it does not imply runtime verification. Production readiness has **not** been established.
 
 | Requirement | Existing implementation | Remaining gap / required change | Verification method | Actual status |

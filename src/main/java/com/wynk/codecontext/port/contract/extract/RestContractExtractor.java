@@ -32,7 +32,7 @@ public class RestContractExtractor implements ContractExtractor {
         this.mapper = mapper;
     }
 
-    public static final String VERSION = "1.4.0";
+    public static final String VERSION = "1.5.0";
     private static final long MAX_BYTES = 2L * 1024 * 1024;
     private static final Pattern CLASS_PATH = Pattern.compile(
             "@(?:Path|RequestMapping)\\s*\\(\\s*(?:(?:value|path)\\s*=\\s*)?([^,\\)]+)");
@@ -57,6 +57,10 @@ public class RestContractExtractor implements ContractExtractor {
             "\\b(?:restTemplate|template)\\.(getForObject|getForEntity|postForObject|postForEntity|put|delete)\\s*\\(\\s*([^,\\)]+)");
     private static final Pattern RUST_REQWEST = Pattern.compile(
             "\\b(?:client|http_client)\\.(get|post|put|patch|delete)\\s*\\(\\s*\"([^\"]+)\"");
+    private static final Pattern FEIGN_CLIENT = Pattern.compile(
+            "@FeignClient\\s*\\([^)]*?(?:name|value)\\s*=\\s*[\"']([^\"']+)[\"']");
+    private static final Pattern REGISTER_REST_CLIENT = Pattern.compile(
+            "@RegisterRestClient\\s*\\([^)]*?configKey\\s*=\\s*[\"']([^\"']+)[\"']");
 
     @Override public String id() { return ContractType.REST.id(); }
     @Override public String version() { return VERSION; }
@@ -88,10 +92,20 @@ public class RestContractExtractor implements ContractExtractor {
         List<ExtractorFileSupport.SourceFile> files = ExtractorFileSupport.read(
                 repository, Set.of(".java", ".kt", ".go", ".py", ".ts", ".js", ".cs", ".rs", ".properties", ".yaml", ".yml", ".json"), MAX_BYTES);
         Map<String, String> properties = ContractValueResolver.properties(files);
+        String owningService = properties.getOrDefault("spring.application.name",
+                properties.getOrDefault("quarkus.application.name", ""));
+        if (owningService.isBlank() && repository.repository() != null && !repository.repository().isBlank()) {
+            owningService = repository.repository();
+        }
         for (var file : files) {
             Map<String, String> constants = ContractValueResolver.constants(file.content());
             boolean client = file.content().contains("@RegisterRestClient")
                     || file.content().contains("@FeignClient");
+            String targetService = firstGroup(FEIGN_CLIENT, file.content());
+            if (targetService.isBlank()) targetService = firstGroup(REGISTER_REST_CLIENT, file.content());
+            // Providers always pin to owning service (app name or repository name) so identical
+            // method+path pairs from different services cannot share a canonical key.
+            if (!client && targetService.isBlank()) targetService = owningService;
             String classPath = firstGroup(CLASS_PATH, beforeClassDeclaration(file.content()));
             String basePath = classPath.isBlank() ? ""
                     : ContractValueResolver.resolve(classPath, constants, properties);
@@ -114,14 +128,16 @@ public class RestContractExtractor implements ContractExtractor {
                 String resolvedMethodPath = ContractValueResolver.resolve(methodPath, constants, properties);
                 if (resolvedMethodPath == null) continue;
                 add(repository, client, jax.group(1), join(basePath, resolvedMethodPath), file.path(),
-                        file.content(), jax.start(), "jax-rs", jax.group() + methodBlock, exports, imports);
+                        file.content(), jax.start(), "jax-rs", jax.group() + methodBlock,
+                        targetEvidence(targetService), exports, imports);
             }
             var spring = SPRING_METHOD.matcher(file.content());
             while (spring.find()) {
                 String resolvedMethodPath = ContractValueResolver.resolve(spring.group(2), constants, properties);
                 if (resolvedMethodPath == null) continue;
                 add(repository, client, spring.group(1), join(basePath, resolvedMethodPath), file.path(),
-                        file.content(), spring.start(), "spring-web", spring.group(), exports, imports);
+                        file.content(), spring.start(), "spring-web", spring.group(),
+                        targetEvidence(targetService), exports, imports);
             }
             var python = PYTHON_REQUEST.matcher(file.content());
             while (python.find()) {
@@ -264,6 +280,12 @@ public class RestContractExtractor implements ContractExtractor {
         };
     }
 
+    private static Map<String, Object> targetEvidence(String targetService) {
+        return targetService == null || targetService.isBlank()
+                ? Map.of()
+                : Map.of("targetService", targetService, "targetResolution", "FEIGN_OR_REST_CLIENT_NAME");
+    }
+
     private static void add(
             RepositoryContext repository,
             boolean client,
@@ -295,7 +317,18 @@ public class RestContractExtractor implements ContractExtractor {
             Map<String, ContractExport> exports,
             Map<String, ContractImport> imports
     ) {
-        ContractIdentity identity = ContractIdentity.ofRest(method, path);
+        String targetService = null;
+        if (schemaEvidence != null && schemaEvidence.get("targetService") instanceof String named
+                && !named.isBlank()) {
+            targetService = named;
+        }
+        // Provider exports without an explicit target inherit the repository/service identity so
+        // identical method+path pairs from different services cannot share a canonical key.
+        if (!client && (targetService == null || targetService.isBlank())
+                && repository.repository() != null && !repository.repository().isBlank()) {
+            targetService = repository.repository();
+        }
+        ContractIdentity identity = ContractIdentity.ofRest(method, path, targetService);
         String normalizedSignature = signature.replaceAll("\\s+", " ").strip();
         String resolved = method.strip().toUpperCase(Locale.ROOT) + " " + path;
         String fingerprint = sha256(normalizedSignature);

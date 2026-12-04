@@ -17,15 +17,29 @@ public class ZoektIndexer {
     private final CodeContextProperties config; private final JsonMapper json;
     public ZoektIndexer(CodeContextProperties c,JsonMapper m){config=c;json=m;}
     public void index(RepositoryRecord repository,Path checkout,java.util.UUID generation) throws Exception {
-        GitPackCompatibility.normalize(checkout);
         String commit;
         try(var git=org.eclipse.jgit.api.Git.open(checkout.toFile())) {
             var head=git.getRepository().resolve("HEAD^{commit}");
             if(head==null)throw new IOException("Zoekt source commit is unavailable");
             commit=head.name();
         }
+        index(repository, checkout, generation, commit, "meta-"+repository.id()+".json");
+    }
+
+    public void index(RepositoryRecord repository, Path checkout, java.util.UUID generation, String commit) throws Exception {
+        index(repository, checkout, generation, commit, snapshotMetadata(generation));
+    }
+
+    private static String snapshotMetadata(java.util.UUID generation) {
+        return "meta-snapshot-" + generation + ".json";
+    }
+
+    private void index(RepositoryRecord repository, Path checkout, java.util.UUID generation,
+                       String commit, String metadataName) throws Exception {
+        if (!org.eclipse.jgit.lib.ObjectId.isId(commit)) throw new IllegalArgumentException("invalid Zoekt source commit");
+        GitPackCompatibility.normalize(checkout);
         Path index=Path.of(config.zoektIndexRoot()).toAbsolutePath().normalize();Files.createDirectories(index);
-        Path metadata=index.resolve("meta-"+repository.id()+".json");
+        Path metadata=index.resolve(metadataName);
         String generationName=repository.key()+"@"+generation;
         json.writeValue(metadata.toFile(),new RepoMetadata(generationName,"Code Context indexed generation"));
         Path log=index.resolve("index-"+repository.id()+".log");
@@ -70,9 +84,11 @@ public class ZoektIndexer {
             if(process.exitValue()!=0) {
                 String detail=output.substring(0,Math.min(1000,output.length()));
                 // Already-absent shards are a successful cleanup outcome for durable retries.
-                if(detail.toLowerCase(java.util.Locale.ROOT).contains("not found"))return;
-                throw new IOException("Zoekt obsolete-generation removal failed with exit "+process.exitValue()+": "+detail);
+                if(!detail.toLowerCase(java.util.Locale.ROOT).contains("not found")) {
+                    throw new IOException("Zoekt obsolete-generation removal failed with exit "+process.exitValue()+": "+detail);
+                }
             }
+            Files.deleteIfExists(index.resolve(snapshotMetadata(generation)));
         } finally {
             if(process!=null&&process.isAlive())process.destroyForcibly();
             Files.deleteIfExists(log);

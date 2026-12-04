@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scip-outbox-producer
+  namespace: code-context
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: scip-outbox-producer}}
+  template:
+    metadata: {labels: {app: scip-outbox-producer}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      containers:
+        - name: producer
+          image: code-context-platform:release
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              while true; do
+                /opt/ccp/bin/scip-outbox-producer.sh || true
+                sleep 30
+              done
+          env:
+            - {name: SCIP_REQUEST_OUTBOX, value: /var/lib/code-context/scip-outbox}
+            - {name: SCIP_INBOX, value: /var/lib/code-context/scip-inbox}
+            - {name: SCIP_TOOL_DIRECTORY, value: /opt/scip-java}
+            - {name: SCIP_SOURCE_ROOT, value: /var/lib/code-context/repos}
+          volumeMounts:
+            - {name: repos, mountPath: /var/lib/code-context/repos, readOnly: true}
+            - {name: scip-inbox, mountPath: /var/lib/code-context/scip-inbox}
+            - {name: scip-outbox, mountPath: /var/lib/code-context/scip-outbox}
+          resources:
+            requests: {cpu: "500m", memory: 1Gi}
+            limits: {cpu: "2", memory: 4Gi}
+      volumes:
+        - {name: repos, persistentVolumeClaim: {claimName: repositories}}
+        - {name: scip-inbox, persistentVolumeClaim: {claimName: scip-inbox}}
+        - {name: scip-outbox, persistentVolumeClaim: {claimName: scip-outbox}}

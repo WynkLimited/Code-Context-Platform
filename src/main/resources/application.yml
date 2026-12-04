@@ -5,6 +5,12 @@ spring:
     url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/code_context}
     username: ${DATABASE_USER:code_context}
     password: ${DATABASE_PASSWORD:local_only_change_me}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:5000}
+      # Default session budget leaves headroom for indexing; MCP tools tighten per-call below.
+      connection-init-sql: "SET statement_timeout TO '120s'"
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -55,6 +61,21 @@ code-context:
   max-chunk-chars: ${MAX_CHUNK_CHARS:6000}
   max-index-concurrency: ${MAX_INDEX_CONCURRENCY:2}
   git-timeout-seconds: ${GIT_TIMEOUT_SECONDS:300}
+  # process = local/tests only (scrubbed subprocess, not OS isolation).
+  # docker/required refuse unsafe in-process fallback when container isolation is unavailable.
+  kotlin-compiler-isolation: ${KOTLIN_COMPILER_ISOLATION:process}
+  scip-producer-mode: ${SCIP_PRODUCER_MODE:external}
+  scip-inbox: ${SCIP_INBOX:}
+  scip-request-outbox: ${SCIP_REQUEST_OUTBOX:}
+  # CCP-25 fail-closed provider metadata. Empty allowlists keep all fields withheld.
+  provider-metadata:
+    enabled: ${CODE_CONTEXT_PROVIDER_METADATA_ENABLED:false}
+    approved-pull-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_PULL_FIELDS:}
+    approved-issue-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_ISSUE_FIELDS:}
+    approved-review-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_REVIEW_FIELDS:}
+    approved-incident-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_INCIDENT_FIELDS:}
+  hybrid-retrieval:
+    enabled: ${CODE_CONTEXT_HYBRID_RETRIEVAL_ENABLED:false}
   zoekt:
     indexer: ${ZOEKT_INDEXER:zoekt-git-index}
     cleaner: ${ZOEKT_CLEANER:zoekt-local-sync}
@@ -77,3 +98,4 @@ code-context:
   admin-api-keys: ${ADMIN_API_KEYS}
   webhook-secret: ${WEBHOOK_SECRET}
   git-access-token: ${GIT_ACCESS_TOKEN:}
+  kotlin-compiler-isolation: ${KOTLIN_COMPILER_ISOLATION:required}

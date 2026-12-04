@@ -1,28 +1,32 @@
-# Release checklist
+# Production acceptance checklist
 
-Use with `docs/PRODUCTION_READINESS_LEDGER.md`. Do not ship while the ledger decision is **NOT READY FOR PRODUCTION**.
+Assessment baseline `6d06f09`, December 3, 2026. **NO-GO for production.** Development fixture passes below supply only the stated scope. Record evidence with exact source SHA, candidate image digest, manifest/profile, approved environment, test timestamps, corpus IDs and raw reports. Keep secrets out of artifacts. The [assessment](PRODUCTION_ACCEPTANCE_REPORT.md) gives the release rationale.
 
-## Engineering gates
+## Development and CI gates
 
-- [ ] Mandatory CI green on exact release SHA (unit + SharedLibrary + Graphify + retention + least-privilege)
-- [ ] Architectural independence test green (no MultiRepo coupling)
-- [ ] All six MCP tools verified on Streamable HTTP for the candidate build
-- [ ] Cross-repo Java/Kotlin impact acceptance green
-- [ ] No critical/high vulnerabilities without approved exceptions
-- [ ] Migrations apply on PostgreSQL 17 + pgvector fresh and upgrade paths
+| Gate | Measurable acceptance | Prerequisite, command or evidence | Status at assessment |
+| --- | --- | --- | --- |
+| G01 · Candidate engineering | Mandatory workflow green at release SHA, or record a source/workflow-equivalent docs-only delta. Zero failures/errors/skips in required named cases. Preserve architectural independence and existing contracts. | Java 21, pinned Kotlin, Protobuf. `mvn --batch-mode --no-transfer-progress test`; `python3 -B -m unittest discover -s scripts/tests -v`. CI XML gates and provenance. | Current source baseline passes 389+19 in hosted CI, and local checkout passes 389 Java + 6 script tests. Future candidate pending CCP-24. |
+| G02 · Real services and MCP | All intended ten canonical and five compatibility names callable with real authorized inputs. Database generation, Git source, returned commit and shard identity agree. Classification of malformed/denied/unavailable/stale/truncated outcomes matches pinned tests. | PostgreSQL 17/pgvector, Zoekt, Graphify, Ollama and selected compiler tools in a disposable environment. `mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify`. Start with `SharedLibraryImpactPostgresIT` and strict workflow XML checks. | Existing named fixture gates pass. Full MCP contract, response outcomes and consistency under changed availability pending CCP-01–04. |
+| G03 · Push, history and freshness under dependency failure | Signed push emerges in text before delayed/failed analysis. Response identifies exact served revision and readiness. Former default SHA remains searchable within retention. Duplicate deliveries, different IDs for equivalent work, stale jobs and default ref movement maintain consistent outcomes. | `mvn -Ppostgres-integration -Dtest=SharedLibraryImpactPostgresIT,RepositoryRefreshPostgresIT,GenerationRetentionPostgresIT verify` using disposable Git/PG/Zoekt and controlled analyzer failpoint. | Isolated staged and revision fixture pass. Default staged/historical behavior and full intents pending CCP-01, CCP-03, CCP-04. |
+| G04 · Product flows and differential correctness | Warm/rebuilt facts equivalent for pilot edit/add/delete/rename, dependency, PR and epoch changes. Exact and fallback evidence truthful. PR decisions use the correct merge base and approved metadata/rules. Graph paths are bounded and fully evidenced. RCA uses last-good evidence and actual deployed source. No silently unsupported coverage. | Extend `SharedLibraryImpactPostgresIT`, `GraphifyPostgresIT`, `ContractExtractionCachePostgresIT`, classifier/contract tests. Run `bash scripts/ci/verify-scip-producer-e2e.sh` in the approved pinned container toolchain. Archive fixture expected vs actual. | Hosted evidence covers selected Java/Kotlin, cross-repo contracts, SCIP automation/rotation and isolated snapshots. Comprehensive coverage pending CCP-02, CCP-05–12. |
+| G05 · Internal quality | Version and time-split all five HLD sets. Report all-gold File Acc@5 and Function Acc@10, impact precision/recall, RCA top-three, review precision/recall/F1 and Q&A top-five on 50–100 questions. Publish agreed thresholds, corpus coverage, and semantic-layer decision. | Approved historical data, model cutoff and labeled gold. Execute planned CCP-13 evaluator against pinned fixtures and report retained outputs. Rule catalogue uses same verified feedback sources. | No historical benchmark report. CCP-12, 13, 21, 23, 25. |
+| G06 · DB and worker safety | Fresh PostgreSQL 17 V1–V28 or newer candidate validates with restricted role. Supported populated upgrade paths satisfy constraints and compatibility. Two-process crash/recovery and retention preserve lease, write and visibility invariants. | `mvn -Ppostgres-integration -Dtest=ProductionDatabaseLeastPrivilegeIT,RepositoryLeaseProcessPostgresIT,ApplicationReplicaConsistencyPostgresIT,GenerationRetentionPostgresIT verify` against disposable fixtures. Use candidate migrations with selected upgrade baseline snapshots. Check cleanup and read consistency with real shards. | Fresh V1–V28, named PG tests and populated logical restore pass. Supported upgrade and candidate lifecycle under staging load pending CCP-04, 07, 14, 20, 22. |
 
-## External / ops gates (currently blocking)
+## Production-like acceptance gates
 
-- [ ] OS sandbox approval and drill for compiler/Maven/Graphify
-- [ ] PostgreSQL backup restore + PITR drill in isolated environment
-- [ ] Kubernetes smoke + NetworkPolicy egress proof
-- [ ] Pilot performance ≤1 min searchable under agreed footprint
-- [ ] Organizational security review
-- [ ] Pilot team validation on internal repositories
+| Gate | Measurable acceptance | Prerequisite, command or evidence | Status at assessment |
+| --- | --- | --- | --- |
+| G07 · Security and containment | All authorized/denied cases and per-hop ACL fixtures show zero unauthorized facts. Validate wrong issuer/audience, rotation/revocation, signed events, origin policy, read-only source access, scoped credentials, allowed egress, and bounded authorized analyzers. Review candidate SBOM/scans and approve any outstanding high/critical findings. | Authorized non-production namespace and actual identity/secrets. Execute security checks in [operator handover](OPERATOR_CERTIFICATION_HANDOVER.md) §3–4 and §7 and planned CCP-17 isolation proof. | CI/units establish fixture auth and selected guards. Real identity/isolation/egress and mixed-edge tests pending CCP-09, 11, 17, 18, 20. |
+| G08 · Deployability, provider integrations and observability | Apply candidate to approved staging. Pods start with verified secret/volume/storage and complete end-to-end MCP preflight. Signed GitHub events, producer artifacts, registry versions and OTel telemetry have known accepted/denied outcomes. Metrics actually scrape and alerts reach the staging owner. | [Operator handover](OPERATOR_CERTIFICATION_HANDOVER.md) §1–4, §7–8. Use explicit `kubectl --context "$CCP_STAGING_CONTEXT" -n "$CCP_STAGING_NAMESPACE"` after context approval. Test both manifest validation and intended rollout without relying on fixture keys. | Compose static validation passed. Kustomize rendered all 18 checked-in Kubernetes resources locally. App references missing SCIP PVC in tracked manifests, and live namespace/provider certification is open. CCP-06, 08, 10, 15, 18–20, 25. |
+| G09 · Recovery and operations | Record measured RPO/RTO within approved objectives (the DR runbook proposes ≤24 h RPO and ≤4 h pilot RTO), restore to a known point, compare pre/post-WAL witnesses and content, and demonstrate restored authenticated MCP with matching ACLs, exact source and shards. Show documented degraded status while rebuilding. Confirm rollback, bounded failure recovery and no stale publication after dependency/volume faults. | [DR runbook](DISASTER_RECOVERY_RUNBOOK.md), [operator handover](OPERATOR_CERTIFICATION_HANDOVER.md) §6, `bash scripts/pitr-restore-drill.sh --help` then run with isolated target and approved WAL archive, `scripts/ci-postgres-restore-drill.sh` and authenticated staged smoke. | Hosted populated logical restore passes. Earlier disposable PITR/restored MCP evidence has narrower scope. Whole-environment candidate proof pending CCP-14, 22, 25. |
+| G10 · Performance and capacity | p95 push-to-first-correct-text-result <60 s and p95 successful bounded tool call <300 ms under the agreed representative workload. Meet approved PR-ready latency, error/partial budget, response bounds and resource limits with simultaneous indexing. Publish per-tool counts/raw outcomes and analyzer/index maintenance costs, and demonstrate alert thresholds. | [Operator handover](OPERATOR_CERTIFICATION_HANDOVER.md) §5. Start with `python3 scripts/mcp-tool-latency-probe.py --dry-run` then use valid complete tool cases in the CCP-16 harness. Capture queue, I/O, CPU, memory, DB/pool waits, disk growth and cold/warm cases. | Fixture-only timings include errors/incomplete. No successful pilot SLO certification. CCP-15, 16, 25. |
+| G11 · Client and rollout sign-off | Each claimed agent passes actual client smoke against intended revision, then its approved shadow/early/adoption experiment gates. Review precision ≥70% with owner-approved evidence and per-rule outcomes. Writing and RCA metrics reported with agreed baselines. | `scripts/examples/mcp-context.py` with approved staging credentials and agent owner test run. Preserve task IDs, revisions, tool outcomes and experiment records. | Fixture MCP established. Approved real clients, labels, metrics and rollout stages pending CCP-21 and CCP-25. |
 
-## Docs
+## Record the release decision
 
-- [ ] Ledger statuses match evidence SHAs
-- [ ] KNOWN_LIMITATIONS accurate
-- [ ] SECURITY_ASSESSMENT residual risks reviewed
-- [ ] OPERATIONS / DR runbooks have executed commands (not scripts-only)
+- **GO** after all applicable G01–G11 outcomes are evidenced, release-blocking tasks closed and product, security and operations owners record acceptance.
+- **CONDITIONAL GO** requires a named subset of functionality, users, repositories and environment, measured gates for that scope, an expiry/review point, and documented rollback. The present allowance is isolated fixture use.
+- **NO-GO** remains when a mandatory in-scope requirement, critical risk or production acceptance gate is unresolved.
+
+For each checkpoint record gate, result, candidate SHA and digest, evidence location, environment, verifier/date, and open exceptions with owner. [Progress ledger](IMPLEMENTATION_PROGRESS.md)

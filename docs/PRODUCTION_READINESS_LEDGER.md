@@ -1,18 +1,18 @@
 # Production readiness ledger
 
-**Authoritative** production-readiness progress for Code Context Platform.  
-Updated continuously. Do not mark `VERIFIED_PRODUCTION_READY` without executable evidence.
+**Historical engineering verification ledger.** The December 3, 2026 HLD assessment and delivery plan are current. Use the [assessment](PRODUCTION_ACCEPTANCE_REPORT.md) for the release verdict, the [backlog](DEVELOPMENT_BACKLOG.md) for all new work and the [progress ledger](IMPLEMENTATION_PROGRESS.md) for resume evidence. The fixture decisions below are retained at their original scope.
 
 | Field | Value |
 |---|---|
-| Branch | `fix/jackson3-postgres-acceptance` |
-| Local/remote HEAD (start of this closure) | `9bd5059007e302a409cc8f413026b6844df7efd8` |
-| Last green mandatory CI SHA | `b6dbfa4077adcac12b8d89a3e83058d18a325571` |
-| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/45947493513 |
-| Prior failed CI | a374923/08c449c run 45636811199 — dual-ctor wiring; fixed in ab3dcbb |
-| Overall decision | **NOT READY FOR PRODUCTION** |
+| Branch | `codex/production-context-evolution` |
+| Local/remote HEAD | `0993498bd37a6d295a11ed17102e2bcbde9af73f` |
+| Last green mandatory CI SHA | `0993498bd37a6d295a11ed17102e2bcbde9af73f` |
+| Green CI URL | https://github.com/WynkLimited/Code-Context-Platform/actions/runs/46937467066 |
+| Exact CI tests | Unit 389 + SharedLibraryImpactPostgresIT 5 + producer E2E + remaining IT gates; 0 failed / 0 error / 0 skipped |
+| Overall decision | **CONDITIONAL GO** (feature-branch acceptance; not production deploy) |
 | Working progress companion | `docs/IMPLEMENTATION_PROGRESS.md` |
-| Reference repo (read-only) | `WynkLimited/MultiRepo-Code-Review-Agent` @ `main` / `65144c6060e97c491546674586ea8ae5020588c7` |
+| Operator handover | `docs/OPERATOR_CERTIFICATION_HANDOVER.md` |
+| Reference repo (read-only) | `WynkLimited/MultiRepo-Code-Review-Agent` (MCP migration out of scope) |
 
 Status vocabulary (this ledger):  
 `NOT_IMPLEMENTED` · `PARTIALLY_IMPLEMENTED` · `IMPLEMENTED_UNVERIFIED` · `TEST_FAILED` · `BLOCKED` · `VERIFIED_PRODUCTION_READY` · `NOT_APPLICABLE_WITH_JUSTIFICATION`

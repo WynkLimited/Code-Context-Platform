@@ -1,0 +1,75 @@
+{
+  "id": "ccp13-synthetic",
+  "version": "1.0.0",
+  "cutoff": "2026-01-01T00:00:00Z",
+  "sourcePolicy": "SYNTHETIC_ONLY",
+  "sets": {
+    "localization_file": [
+      {
+        "id": "loc-file-hit",
+        "kind": "localization_file",
+        "gold": ["src/Money.java", "src/Wallet.java"],
+        "predicted": ["src/Money.java", "src/Other.java", "src/Wallet.java", "a.java", "b.java"]
+      },
+      {
+        "id": "loc-file-miss",
+        "kind": "localization_file",
+        "gold": ["src/Money.java", "src/Wallet.java"],
+        "predicted": ["src/Money.java", "a.java", "b.java", "c.java", "d.java"]
+      },
+      {
+        "id": "loc-file-unavailable",
+        "kind": "localization_file",
+        "status": "UNAVAILABLE",
+        "gold": ["src/Money.java"],
+        "predicted": []
+      }
+    ],
+    "localization_function": [
+      {
+        "id": "loc-fn-tie",
+        "kind": "localization_function",
+        "gold": ["Money#add", "Wallet#charge"],
+        "predicted": ["Money#add", "Helper#x", "Wallet#charge", "a", "b", "c", "d", "e", "f", "g"]
+      }
+    ],
+    "impact": [
+      {
+        "id": "impact-clean-negative",
+        "kind": "impact",
+        "gold": [],
+        "predicted": []
+      },
+      {
+        "id": "impact-partial",
+        "kind": "impact",
+        "gold": ["consumer-a", "consumer-b"],
+        "predicted": ["consumer-a", "noise"]
+      }
+    ],
+    "rca": [
+      {
+        "id": "rca-top3-hit",
+        "kind": "rca",
+        "gold": ["deploy/b"],
+        "predicted": ["deploy/a", "deploy/b", "deploy/c"]
+      }
+    ],
+    "review": [
+      {
+        "id": "review-multi-gold",
+        "kind": "review",
+        "gold": ["rule:null-check", "rule:acl"],
+        "predicted": ["rule:null-check", "rule:acl", "rule:noise"]
+      }
+    ],
+    "qa": [
+      {
+        "id": "qa-top5",
+        "kind": "qa",
+        "gold": ["doc#42"],
+        "predicted": ["doc#1", "doc#42", "doc#3", "doc#4", "doc#5"]
+      }
+    ]
+  }
+}
