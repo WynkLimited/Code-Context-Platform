@@ -6,35 +6,35 @@ The 33 attached task IDs below govern this iteration. The December 3 CCP-01–25
 
 | Phase | Task | Confirmed outstanding criterion or carried evidence |
 | --- | --- | --- |
-| 0 | T0.1 | Signed pilot cohort, approvals and recovery objectives require owners. |
-| 0 | T0.2 | Preserve the five synthetic scorers. Report library impact precision with its denominator. The historical cohort needs approved labels. |
-| 0 | T0.3 | Point stale status reports to the current ledger and preserve historical evidence. |
-| 1 | T1.1 | Publish text before model identity lookup. Preserve completed core generations when embeddings are deliberately disabled. |
+| 0 | T0.1 | Externally blocked on signed pilot cohort, approvals and recovery objectives. |
+| 0 | T0.2 | Externally blocked on approved historical labels and cohort. Synthetic scorers and precision denominators are verified. |
+| 0 | T0.3 | Historical status reports now point to the active ledger. |
+| 1 | T1.1 | Verified early text, pinned old revisions and core-only publication. Representative push-to-correct-search timing is tracked in T5.1. |
 | 1 | T1.2 | Shared query components exist. SQL still lives in composite methods. Extract while fixing concrete composition defects. |
-| 1 | T1.3 | Propagate mixed-walk truncation and distinguish unavailable embedding coverage. |
+| 1 | T1.3 | Mixed-walk truncation and disabled embedding coverage propagate. Canonical payload and deadline consistency remain open across composite tools. |
 | 1 | T1.4 | PostgreSQL and Zoekt budgets exist. A per-statement timeout alone does not cap a multi-statement walk. |
 | 1 | T1.5 | Coalescing and lease fencing have hosted fixtures. Fairness under a hot repository still needs load evidence. |
 | 1 | T1.6 | Legacy protocol compatibility has hosted coverage. Verify delegation and deprecation policy. |
 | 2 | T2.1 | Preserve ranged SCIP, fallback and stack-line lookup. Verify role and signature consistency for all evidence types. |
-| 2 | T2.2 | Hosted producer fixture covers classpath-free input. Certify isolated dependency-bearing builds. |
+| 2 | T2.2 | Classpath-free and dependency-bearing compilation verified locally. Certify the selected pilot builds and automatic producer wiring. |
 | 2 | T2.3 | Generation manifests and refresh exist. Verify warm/cold equivalence across model and indexer changes. |
 | 2 | T2.4 | Signed PR revisions and source change reporting exist. Thin overlay and clean-head equivalence remain distinct acceptance criteria. |
 | 2 | T2.5 | Bind client calls to methods and configured environment-specific targets. Verify serializer and field-use evidence. |
-| 3 | T3.1 | Carry repository and generation across mixed hops, reuse resolved contract links, handle runtime paths and ACLs. |
-| 3 | T3.2 | Require evidence on both sides before confirming route traffic. Select attested good deployments and expose directional observations. |
-| 3 | T3.3 | Wire approved, revision-bound fields through real tool paths. Private issue/incident access requires a signed policy. |
-| 3 | T3.4 | Verify applicable paths, precision denominator, versioned feedback and retirement. |
-| 4 | T4.1 | Producer runs Maven on the host before isolation. Kubernetes cannot use the workstation Docker wrapper as a runner. |
-| 4 | T4.2 | Add supply-chain scans, SBOM, digest pins, coverage and gated signing/release. Preserve the compiler module needed by Java analyzers. |
-| 4 | T4.3 | Package a usable producer against an immutable checkout and verify overlays, volumes, preflight and rollback on staging. |
+| 3 | T3.1 | Revision-aware contract and runtime paths have disposable ACL evidence. Verify complete symbol-to-runtime composition and pinned historical links. |
+| 3 | T3.2 | Attested good deployment and directional evidence have disposable verification. Validate field-level reconciliation, coverage and deployed stack/change composition. |
+| 3 | T3.3 | Approved current-head projection enforces caller ACL and excludes stale metadata. Signed ingestion policies and private issue/incident connectors remain open. |
+| 3 | T3.4 | Bounded path lookup, owner-scoped weekly precision, and retirement verified with PostgreSQL. Review-harness ingestion and historical evidence need approved inputs. |
+| 4 | T4.1 | Compiler consumes immutable dependency bundles without running build lifecycles. Cluster-isolated Kotlin, dependency assembly and unattended external SCIP verification remain open. |
+| 4 | T4.2 | Candidate scanner and CodeQL passed after dependency updates. Release still requires approved coverage floor, frozen candidate identity and signing evidence. |
+| 4 | T4.3 | Overlay render and PVC references verified. Staging runner, writable volumes, preflight, rollback and certificate configuration remain open. |
 | 4 | T4.4 | Replica fixture exists. HA, storage and shard topology require agreed SLOs and an operator decision. |
-| 4 | T4.5 | Upgrade script currently exits successfully without migrating. Pin ended deployments and verify restored store identity. |
-| 4 | T4.6 | Measure freshness with a real elapsed duration and verify coverage gauges and alert delivery. |
+| 4 | T4.5 | Disposable logical restore and V34 least-privilege migrations passed. Verify the approved baseline inventory, WAL/PITR, whole-store identities and targets. |
+| 4 | T4.6 | Signed receipt to TEXT, successful latency and rule firing verified locally. Representative coverage gauges and alert delivery remain open. |
 | 4 | T4.7 | Reuse hosted controlled GitHub/identity fixtures. Live installation and issuer rotation need approved identities. |
-| 4 | T4.8 | Extend route telemetry with method, deployment lifetime and reset checks. Certified registry and Collector inputs require staging. |
-| 4 | T4.9 | Several drill modes print a plan and return success. Verify injected failures and recovery before recording a pass. |
+| 4 | T4.8 | Method, deployment identity, counter and recovery guards have local evidence. Certified registry and Collector inputs require staging. |
+| 4 | T4.9 | Dry-run modes cannot produce a successful execution claim. Run the authorized isolated outage, overload and recovery drills. |
 | 4 | T4.10 | Inspect plans at agreed pilot cardinality. Dataset and workload are outstanding. |
-| 5 | T5.1 | Warm-pass and successful-sample flags currently have no effect. Measure successful per-tool latency separately. |
+| 5 | T5.1 | Workload-based per-tool reporting and warmup exclusion verified. Representative workload and signed-push-to-correct-search measurements are outstanding. |
 | 5 | T5.2 | Expansion deferred pending measured gain on the approved benchmark. |
 | 5 | T5.3 | Require exact candidate digest, acceptance artifacts and sign-off. |
 | 5 | T5.4 | Pilot agents and reviewed shadow, adopter and A/B records require agent owners. |

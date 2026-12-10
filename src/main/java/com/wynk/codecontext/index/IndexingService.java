@@ -383,9 +383,6 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             }
             if(job.isolatedSnapshot)publication.publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,GenerationPublication.Readiness.SYMBOLS);
             buildAndPersistContractIndex(repo,gen,files,sha,kotlinAbi);
-            if (!job.isolatedSnapshot) {
-                contractRefresher.refreshGeneration(gen);
-            }
             if (embeddingsRequired) embeddingSpace.requireCurrent(embeddings);
             // Atomic visibility: previous generation stays published until every stage above succeeds.
             // Text-ready shards for retired generations are retained until GenerationRetentionService
@@ -406,6 +403,9 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                         if (embeddingsRequired || capability != GenerationPublication.Readiness.EMBEDDINGS)
                             publication.markReadiness(gen,capability);
                     }
+                    // Bind the replacement only after it is the transaction's published generation.
+                    // Failed attempts must roll back both pointers and relationships.
+                    contractRefresher.refreshGeneration(gen);
                     contractRefresher.pruneSupersededRelationships();
                 }
                 markSucceeded(jobId,job.attempt,gen);

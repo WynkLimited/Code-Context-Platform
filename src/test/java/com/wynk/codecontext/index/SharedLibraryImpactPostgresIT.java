@@ -75,7 +75,7 @@ class SharedLibraryImpactPostgresIT {
     @Autowired IndexingService indexing;
     @Autowired ScipGenerationCoordinator scipGeneration;
     @Autowired RepositoryIndexLeaseManager repositoryIndexLeases;
-    @Autowired ConsumerContractIndexRefresher contractRefresher;
+    @MockitoSpyBean ConsumerContractIndexRefresher contractRefresher;
     @Autowired JsonMapper json;
     @Autowired com.wynk.codecontext.config.CodeContextProperties config;
     @MockitoSpyBean ZoektIndexer zoektIndexer;
@@ -196,6 +196,16 @@ class SharedLibraryImpactPostgresIT {
         assertEquals(0, flyway.migrate().migrationsExecuted, "restarting against an existing migrated database must be a no-op");
         assertEquals("34", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')", Boolean.class)));
+        var fencedPublications=new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(invocation -> {
+            UUID generation=invocation.getArgument(0);
+            if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                    || !Boolean.TRUE.equals(jdbc.queryForObject(
+                            "SELECT published FROM index_generations WHERE id=?",Boolean.class,generation)))
+                throw new IllegalStateException("contract links must bind within the fenced generation publication");
+            fencedPublications.incrementAndGet();
+            return invocation.callRealMethod();
+        }).when(contractRefresher).refreshGeneration(any(UUID.class));
 
         Path artifactRepository = ROOT.resolve("maven-repository");
         publishMoneyArtifact(artifactRepository, "1.0", "public String convert(String value) { return value; }\n    public String convert(Integer value) { return value.toString(); }");
@@ -593,6 +603,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         assertEquals(failedCommit,recovered.index().commit());assertNotEquals(lastPublished,recovered.generationId());
         assertEquals(lastPublished,contractIndexes.previousSuccessful(provider,recovered.generationNumber()).orElseThrow().generationId(),
                 "a later success at the same SHA must not turn failed candidates into successful baselines");
+        assertTrue(fencedPublications.get()>0,"the normal indexing entry point must publish fenced contract links");
     }
 
 
