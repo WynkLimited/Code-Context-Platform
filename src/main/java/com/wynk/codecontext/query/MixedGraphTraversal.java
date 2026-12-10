@@ -116,9 +116,13 @@ public class MixedGraphTraversal {
                   UNION
                   SELECT coalesce(nullif(symbol,''),canonical_key) FROM contracts JOIN allowed ON allowed.id=generation_id
                   WHERE symbol=? OR canonical_key=?
+                  UNION
+                  SELECT d.service FROM deployments d JOIN index_generations g
+                    ON g.repository_id=d.repository_id AND g.repository_revision=d.repository_revision AND g.commit_sha=d.commit_sha
+                  JOIN allowed ON allowed.id=g.id WHERE d.service=?
                 )
                 SELECT sym FROM seeds ORDER BY (sym=?) DESC,sym LIMIT ?
-                """, String.class, team, repository, generation, commit, like, like, like, symbol, symbol, symbol, MAX_PATHS + 1);
+                """, String.class, team, repository, generation, commit, like, like, like, symbol, symbol, symbol, symbol, MAX_PATHS + 1);
     }
 
     private List<Edge> outboundEdges(String team, UUID repositoryId, UUID generationId, String from) {
@@ -226,30 +230,34 @@ public class MixedGraphTraversal {
     }
 
     private List<Edge> serviceEdges(String team, UUID repositoryId, UUID generationId, String symbol, boolean outbound) {
-        String matchRepo = outbound ? "e.callee_repository_id" : "e.caller_repository_id";
-        String peerRepo = outbound ? "e.caller_repository_id" : "e.callee_repository_id";
-        String fromCol = outbound ? "coalesce(nullif(e.caller_symbol,''), e.caller_service)" : "e.http_method || ' ' || e.route_template";
-        String toCol = outbound ? "e.http_method || ' ' || e.route_template" : "coalesce(nullif(e.caller_symbol,''), e.caller_service)";
-        String fileCol = outbound ? "coalesce(e.caller_file,'')" : "coalesce(e.callee_file,'')";
-        String lineCol = outbound ? "e.caller_line" : "e.callee_line";
+        String local = outbound ? "source_deployment" : "destination_deployment";
+        String remote = outbound ? "destination_deployment" : "source_deployment";
+        String from = outbound ? "caller" : "callee";
+        String to = outbound ? "callee" : "caller";
         String sql = """
-                SELECT %s, %s, 'RUNTIME_HTTP_' || e.state,
-                       coalesce(e.static_provenance, 'OBSERVED') || ':' || e.environment,
-                       e.confidence, pr.owner || '/' || pr.name, pg.commit_sha, pg.id,
-                       %s, %s, pr.id
-                FROM service_edges e
-                JOIN repositories mr ON mr.id = %s AND mr.enabled
-                JOIN team_repository_access ma ON ma.repository_id = mr.id AND ma.team = ?
-                JOIN repositories pr ON pr.id = %s AND pr.enabled
-                JOIN team_repository_access pa ON pa.repository_id = pr.id AND pa.team = ma.team
-                JOIN index_generations pg ON pg.repository_id = pr.id AND pg.published
-                WHERE mr.id = ?
-                  AND (e.route_template = ? OR e.http_method || ' ' || e.route_template = ?
-                       OR coalesce(e.caller_symbol,'') = ? OR e.caller_service = ? OR e.callee_service = ?)
-                ORDER BY e.state, e.confidence DESC, pr.owner, pr.name, e.id
-                LIMIT 50
-                """.formatted(fromCol, toCol, fileCol, lineCol, matchRepo, peerRepo);
-        return jdbc.query(sql, (rs, n) -> edge(rs), team, repositoryId, symbol, symbol, symbol, symbol, symbol);
+                SELECT %1$s.service,%2$s.service,'RUNTIME_'||o.kind,
+                       jsonb_build_object('provenance','OBSERVED','observation',o.id,'key',o.evidence_key,
+                         'environment',caller.environment,'start',o.window_start,'end',o.window_end,
+                         'method',o.http_method,'destination',o.destination,'count',o.event_count)::text,
+                       1.0,pr.owner||'/'||pr.name,peer.commit_sha,pg.id,'',NULL,pr.id
+                FROM index_generations g
+                JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
+                JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+                JOIN deployments current ON current.repository_id=r.id AND current.repository_revision=g.repository_revision
+                    AND current.commit_sha=g.commit_sha AND current.service=?
+                JOIN runtime_observations o ON o.%3$s=current.id AND o.event_count>0
+                JOIN deployments peer ON peer.id=o.%4$s AND peer.environment=current.environment
+                JOIN deployments caller ON caller.id=o.source_deployment
+                JOIN deployments callee ON callee.id=o.destination_deployment
+                JOIN repositories pr ON pr.id=peer.repository_id AND pr.enabled AND pr.configuration_revision=peer.repository_revision
+                JOIN team_repository_access pa ON pa.repository_id=pr.id AND pa.team=a.team
+                JOIN LATERAL (SELECT id FROM index_generations
+                    WHERE repository_id=pr.id AND repository_revision=peer.repository_revision AND commit_sha=peer.commit_sha
+                      AND (published OR snapshot_ready) ORDER BY generation DESC LIMIT 1) pg ON true
+                WHERE g.id=? AND r.id=?
+                ORDER BY o.window_end DESC,o.id LIMIT 101
+                """.formatted(from,to,local,remote);
+        return jdbc.query(sql, (rs, n) -> edge(rs), team,symbol,generationId,repositoryId);
     }
 
     private static Edge edge(java.sql.ResultSet rs) throws java.sql.SQLException {

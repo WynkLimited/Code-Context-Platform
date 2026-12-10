@@ -49,6 +49,21 @@ class MixedGraphTraversalPostgresIT {
             assertEquals(List.of(a.generation), in.paths().stream().filter(p -> p.hops().size()==2)
                     .map(p -> p.hops().getLast().generationId()).toList());
 
+            var caller = deployment(jdbc, a, "caller");
+            var callee = deployment(jdbc, b, "callee");
+            jdbc.update("""
+                INSERT INTO runtime_observations(id,source_deployment,destination_deployment,kind,destination,http_method,
+                    window_start,window_end,event_count,evidence_key)
+                VALUES(?,?,?,'HTTP_ROUTE','/orders','POST',now()-interval '2 minutes',now()-interval '1 minute',5,'verified-route')
+                """,UUID.randomUUID(),caller,callee);
+            var traffic = graph.traverse("readers",a.id,a.generation,a.sha,"caller",MixedGraphTraversal.Direction.OUTBOUND,1);
+            assertEquals(1,traffic.paths().size());
+            var route=traffic.paths().getFirst().hops().getFirst();
+            assertEquals("RUNTIME_HTTP_ROUTE",route.edgeType());
+            assertEquals(b.generation,route.generationId());
+            assertTrue(route.evidence().contains("verified-route"));
+            var reverse = graph.traverse("readers",b.id,b.generation,b.sha,"callee",MixedGraphTraversal.Direction.INBOUND,1);
+            assertEquals(a.generation, reverse.paths().getFirst().hops().getFirst().generationId());
             jdbc.update("DELETE FROM team_repository_access WHERE repository_id=?", b.id);
             assertTrue(graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
             assertTrue(graph.traverse("readers", b.id, b.generation, b.sha, "shared", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
@@ -65,6 +80,15 @@ class MixedGraphTraversalPostgresIT {
         var sha = "d".repeat(40);
         UUID gen = jdbc.queryForObject("INSERT INTO index_generations(repository_id,generation,commit_sha,published,repository_revision) VALUES(?,1,?,true,1) RETURNING id", UUID.class,id,sha);
         return new Repo(id, gen, sha);
+    }
+
+    private UUID deployment(JdbcTemplate jdbc, Repo repo, String service) {
+        UUID deployment=UUID.randomUUID();
+        jdbc.update("""
+            INSERT INTO deployments(id,repository_id,repository_revision,service,environment,commit_sha,artifact_digest,started_at)
+            VALUES(?,?,1,?,'staging',?,?,now()-interval '1 hour')
+            """,deployment,repo.id,service,repo.sha,"sha256:"+"a".repeat(64));
+        return deployment;
     }
 
     private long contract(JdbcTemplate jdbc, Repo repo, String role, String key, String symbol) {

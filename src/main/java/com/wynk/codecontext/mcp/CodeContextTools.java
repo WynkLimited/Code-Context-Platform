@@ -306,7 +306,8 @@ public class CodeContextTools {
                 ?"GRAPH_AND_SCIP_PARTIAL":"GRAPH_AND_SCIP";
         outcome=status.contains("NO_MATCH")?"NO_MATCHES":(provenance.contains("PARTIAL")?"PARTIAL":"COMPLETE");
         return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(legacy,repo.key(),revision,
-                status,provenance,ToolResponses.truncated(rows,200),ToolResponses.page(rows,200)));
+                status,provenance,ToolResponses.truncated(rows,200)||Boolean.TRUE.equals(mixed.get("truncated")),
+                ToolResponses.page(rows,200)));
         } catch(Exception e){ error=true; outcome="ERROR"; throw e; }
         finally { metrics.recordMcp(sample,error,"neighbors",outcome); }
     }
@@ -765,9 +766,12 @@ public class CodeContextTools {
                       (o.event_count>0 AND o.http_method IS NOT NULL
                        AND c.canonical_key='rest:'||lower(t.service)||':'||o.http_method||':'||o.destination
                        AND EXISTS (
-                         SELECT 1 FROM contracts caller JOIN index_generations sg ON sg.id=caller.generation_id
-                         WHERE sg.repository_id=s.repository_id AND sg.repository_revision=s.repository_revision
-                           AND sg.commit_sha=s.commit_sha AND (sg.published OR sg.snapshot_ready)
+                         SELECT 1 FROM contracts caller WHERE caller.generation_id=(
+                           SELECT sg.id FROM index_generations sg WHERE sg.repository_id=s.repository_id
+                             AND sg.repository_revision=s.repository_revision AND sg.commit_sha=s.commit_sha
+                             AND (sg.published OR sg.snapshot_ready) ORDER BY sg.generation DESC LIMIT 1)
+                           AND coalesce(caller.metadata->>'environment','*') IN ('*',s.environment)
+                           AND coalesce(caller.metadata->>'provenance','DERIVED')<>'INFERRED'
                            AND caller.contract_type='REST' AND caller.role='IMPORT' AND caller.canonical_key=c.canonical_key
                        )) AS corroborated
                     FROM contracts c

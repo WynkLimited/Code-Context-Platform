@@ -172,8 +172,6 @@ public class RuntimeTelemetryIngester {
             """, observationId, source, destination, kind, destinationPath,
                 Timestamp.from(windowStart), Timestamp.from(windowEnd), count,
                 "otel-service-graph:" + seriesKey, route==null ? null : httpMethod(labels));
-        recordTelemetryCoverage(sourceRow, windowStart, windowEnd, count);
-        recordTelemetryCoverage(destinationRow, windowStart, windowEnd, count);
         return changed;
     }
 
@@ -189,35 +187,21 @@ public class RuntimeTelemetryIngester {
         }
         String commitSha = labels.path(versionLabel).asText("").strip();
         var ids = jdbc.query("""
-                SELECT d.id
+                SELECT DISTINCT d.id
                 FROM deployments d
                 JOIN repositories r ON r.id=d.repository_id AND r.enabled AND r.configuration_revision=d.repository_revision
                 LEFT JOIN services s ON s.repository_id=r.id
                 LEFT JOIN service_aliases sa ON sa.service_id=s.id AND sa.environment IN (?, '*')
                 WHERE d.environment=? AND d.started_at<=? AND (d.ended_at IS NULL OR d.ended_at>=?)
-                  AND (lower(d.service)=lower(?) OR lower(sa.alias)=lower(?))
+                  AND (lower(d.service)=lower(?) OR (lower(sa.alias)=lower(?) AND lower(s.name)=lower(d.service)))
                   AND (?='' OR d.commit_sha=?)
-                ORDER BY d.started_at DESC, d.id
-                LIMIT 1
+                ORDER BY d.id
+                LIMIT 2
                 """, (rs, n) -> rs.getObject(1, UUID.class),
                 environment, environment, Timestamp.from(windowStart), Timestamp.from(windowEnd),
                 serviceName, serviceName, commitSha, commitSha);
-        if (ids.isEmpty()) throw new IOException("deployment identity unavailable for service " + serviceName);
+        if (ids.size()!=1) throw new IOException("deployment identity unavailable or ambiguous");
         return ids.getFirst();
-    }
-
-    private void recordTelemetryCoverage(Map<String, Object> deploymentRow, Instant windowStart, Instant windowEnd, long count) {
-        if (!(deploymentRow.get("repository_id") instanceof UUID repoId)) return;
-        String svc = String.valueOf(deploymentRow.get("service"));
-        String env = String.valueOf(deploymentRow.get("environment"));
-        UUID covId = UUID.nameUUIDFromBytes(("cov:" + repoId + ":" + svc + ":" + env + ":" + windowStart + ":" + windowEnd)
-                .getBytes(StandardCharsets.UTF_8));
-        jdbc.update("""
-                INSERT INTO telemetry_coverage(id, repository_id, service, environment, window_start, window_end, instrumented, observation_count)
-                VALUES(?,?,?,?,?,?,true,?)
-                ON CONFLICT (repository_id, service, environment, window_start, window_end)
-                DO UPDATE SET instrumented = true, observation_count = telemetry_coverage.observation_count + excluded.observation_count
-                """, covId, repoId, svc, env, Timestamp.from(windowStart), Timestamp.from(windowEnd), count);
     }
 
     private static String httpMethod(JsonNode labels) {
@@ -243,7 +227,7 @@ public class RuntimeTelemetryIngester {
 
     private JsonNode query(Instant start, Instant end) throws Exception {
         List<String> hosts = List.of(allowedHosts.split(","));
-        String encoded = URLEncoder.encode(METRIC + "{client_deployment_id=~\".+\",server_deployment_id=~\".+\"}",
+        String encoded = URLEncoder.encode(METRIC,
                 StandardCharsets.UTF_8);
         String path = queryUrl.replaceAll("/+$", "") + "/api/v1/query_range";
         String query = "query=" + encoded
