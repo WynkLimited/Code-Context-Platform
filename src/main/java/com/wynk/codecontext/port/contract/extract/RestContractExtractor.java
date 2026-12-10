@@ -32,7 +32,7 @@ public class RestContractExtractor implements ContractExtractor {
         this.mapper = mapper;
     }
 
-    public static final String VERSION = "1.5.0";
+    public static final String VERSION = "1.6.0";
     private static final long MAX_BYTES = 2L * 1024 * 1024;
     private static final Pattern CLASS_PATH = Pattern.compile(
             "@(?:Path|RequestMapping)\\s*\\(\\s*(?:(?:value|path)\\s*=\\s*)?([^,\\)]+)");
@@ -146,8 +146,11 @@ public class RestContractExtractor implements ContractExtractor {
                         file.content(), spring.start(), "spring-web", spring.group(),
                         targetEvidence(targetService), exports, imports);
             }
-            if (file.path().toLowerCase(Locale.ROOT).endsWith(".java")) {
-                for (var call : JavaHttpClientAstExtractor.extract(file.content(), constants, propsByEnv, knownAliases)) {
+            var typedCalls=file.path().toLowerCase(Locale.ROOT).endsWith(".java")
+                    ? JavaHttpClientAstExtractor.extract(file.content(), constants, propsByEnv, knownAliases)
+                    : List.<JavaHttpClientAstExtractor.ClientCall>of();
+            if (!typedCalls.isEmpty()) {
+                for (var call : typedCalls) {
                     var evidence = new LinkedHashMap<String, Object>();
                     if (!"_".equals(call.targetService())) {
                         evidence.put("targetService", call.targetService());
@@ -196,14 +199,24 @@ public class RestContractExtractor implements ContractExtractor {
             while (webClient.find()) {
                 String path = ContractValueResolver.resolve(webClient.group(2), constants, properties);
                 if (path == null) continue;
-                add(repository, true, webClient.group(1), pathFromUrl(path), file.path(),
+                int line=ContractEntryMetadata.lineRange(file.content(),webClient.start(),webClient.start()+1).startLine();
+                String route=pathFromUrl(path);
+                String method=webClient.group(1);
+                if(typedCalls.stream().anyMatch(call->call.line()==line && "spring-webclient".equals(call.framework())
+                        && call.httpMethod().equalsIgnoreCase(method) && call.path().equals(route))) continue;
+                add(repository, true, method, route, file.path(),
                         file.content(), webClient.start(), "spring-webclient", webClient.group(), exports, imports);
             }
             var restTemplate = REST_TEMPLATE.matcher(file.content());
             while (restTemplate.find()) {
                 String path = ContractValueResolver.resolve(restTemplate.group(2), constants, properties);
                 if (path == null) continue;
-                add(repository, true, restMethod(restTemplate.group(1)), pathFromUrl(path), file.path(),
+                int line=ContractEntryMetadata.lineRange(file.content(),restTemplate.start(),restTemplate.start()+1).startLine();
+                String route=pathFromUrl(path);
+                String method=restMethod(restTemplate.group(1));
+                if(typedCalls.stream().anyMatch(call->call.line()==line && "spring-rest-template".equals(call.framework())
+                        && call.httpMethod().equalsIgnoreCase(method) && call.path().equals(route))) continue;
+                add(repository, true, method, route, file.path(),
                         file.content(), restTemplate.start(), "spring-rest-template", restTemplate.group(), exports, imports);
             }
             var rust = RUST_REQWEST.matcher(file.content());
@@ -386,6 +399,9 @@ public class RestContractExtractor implements ContractExtractor {
                 VERSION);
         String key = identity.canonicalKey() + "|" + sourceFile;
         if (client) {
+            if (base.containsKey("callingMethod")) {
+                key += "|" + base.get("environment") + "|" + base.get("callingMethod") + "|" + base.get("astLine");
+            }
             imports.putIfAbsent(key, new ContractImport(identity, ContractType.REST, sourceFile,
                     identity.canonicalKey(), null, metadata));
         } else {
