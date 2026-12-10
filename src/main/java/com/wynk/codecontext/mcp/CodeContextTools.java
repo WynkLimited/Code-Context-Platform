@@ -516,15 +516,17 @@ public class CodeContextTools {
             @ToolParam(required=false,description="Consumer repository keys mapped to exact commit SHAs") java.util.Map<String,String> consumerCommits) throws Exception {
         var repo=allowed(repository);
         String knownMergeBase=null;
+        Long providerRevision=null;
         if(pullNumber!=null) {
             if(pullNumber<1||baseCommit!=null||headCommit!=null)throw new IllegalArgumentException("select a pull request or both exact commits");
             var tracked=jdbc.queryForList("""
-                SELECT pr.base_commit,pr.head_commit,pr.merge_base,pr.merge_result_commit,pr.state FROM snapshot_pull_requests pr
+                SELECT pr.base_commit,pr.head_commit,pr.merge_base,pr.merge_result_commit,pr.state,pr.repository_revision FROM snapshot_pull_requests pr
                 JOIN repositories r ON r.id=pr.repository_id AND r.enabled AND r.configuration_revision=pr.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
                 WHERE r.id=? AND pr.pull_number=?
                 """,team(),repo.id(),pullNumber).stream().findFirst()
                     .orElseThrow(() -> new IllegalStateException("requested pull request is unavailable"));
+            providerRevision=(Long)tracked.get("repository_revision");
             if(!"OPEN".equals(tracked.get("state"))) {
                 var closed=new java.util.LinkedHashMap<String,Object>();
                 closed.put("repository",repo.key());
@@ -643,7 +645,7 @@ public class CodeContextTools {
         result.put("ownershipTruncated",ownership.size()>100);
         result.put("applicableRules",applicableRules.resolve(Path.of(repo.mirrorPath()),head.commit(),paths));
         result.put("ruleCatalogueHints",ruleCatalogue==null?List.of():ruleCatalogue.hintsForPaths(paths));
-        result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(pullNumber));
+        result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(team(),repo.id(),providerRevision,pullNumber,head.commit()));
         return result;
     }
 

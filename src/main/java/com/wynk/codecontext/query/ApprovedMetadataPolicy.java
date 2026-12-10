@@ -55,6 +55,11 @@ public class ApprovedMetadataPolicy {
     }
 
     public Map<String, Object> projectPullRequestMetadata(java.util.UUID repositoryId, Long repositoryRevision, Long pullNumber) {
+        return projectPullRequestMetadata(null,repositoryId,repositoryRevision,pullNumber,null);
+    }
+
+    public Map<String, Object> projectPullRequestMetadata(String team,java.util.UUID repositoryId,Long repositoryRevision,
+                                                          Long pullNumber,String headCommit) {
         if (!enabled) {
             return withheldEnvelope(pullNumber, null, POLICY_MISSING);
         }
@@ -63,11 +68,11 @@ public class ApprovedMetadataPolicy {
         out.put("reason", store == null ? CONTENT_UNAVAILABLE : "CCP_25_ALLOWLIST");
         out.put("pullNumber", pullNumber);
         out.put("pull", projectGroup("pull", approvedPullFields, store == null ? Map.of()
-                : store.pullFields(repositoryId, repositoryRevision, pullNumber)));
+                : store.fieldsAtHead(team,repositoryId,repositoryRevision,pullNumber,headCommit,"PULL")));
         out.put("issues", projectGroup("issues", approvedIssueFields, store == null ? Map.of()
-                : store.issueFields(repositoryId, repositoryRevision, pullNumber)));
+                : store.fieldsAtHead(team,repositoryId,repositoryRevision,pullNumber,headCommit,"ISSUE")));
         out.put("reviews", projectGroup("reviews", approvedReviewFields, store == null ? Map.of()
-                : store.reviewFields(repositoryId, repositoryRevision, pullNumber)));
+                : store.fieldsAtHead(team,repositoryId,repositoryRevision,pullNumber,headCommit,"REVIEW")));
         out.put("incidents", projectGroup("incidents", approvedIncidentFields, Map.of()));
         return out;
     }

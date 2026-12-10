@@ -19,32 +19,22 @@ public class ProviderReviewMetadataStore {
         this.jdbc = jdbc;
     }
 
-    public Map<String, Object> pullFields(UUID repositoryId, Long repositoryRevision, Long pullNumber) {
-        return read(repositoryId, repositoryRevision, pullNumber, "PULL");
-    }
-
-    public Map<String, Object> issueFields(UUID repositoryId, Long repositoryRevision, Long pullNumber) {
-        return read(repositoryId, repositoryRevision, pullNumber, "ISSUE");
-    }
-
-    public Map<String, Object> reviewFields(UUID repositoryId, Long repositoryRevision, Long pullNumber) {
-        return read(repositoryId, repositoryRevision, pullNumber, "REVIEW");
-    }
-
-    private Map<String, Object> read(UUID repositoryId, Long repositoryRevision, Long pullNumber, String kind) {
-        if (repositoryId == null || repositoryRevision == null || pullNumber == null || pullNumber < 1) {
-            return Map.of();
-        }
+    public Map<String, Object> fieldsAtHead(String team, UUID repositoryId, Long repositoryRevision, Long pullNumber,
+                                            String headCommit, String kind) {
+        if (team==null || team.isBlank() || repositoryId==null || repositoryRevision==null || pullNumber==null || pullNumber<1
+                || headCommit==null || !headCommit.matches("[0-9a-f]{40}")) return Map.of();
         var rows = jdbc.queryForList("""
-            SELECT field_key, field_value
-            FROM provider_review_metadata
-            WHERE repository_id=? AND repository_revision=? AND pull_number=? AND kind=?
-            ORDER BY field_key
-            """, repositoryId, repositoryRevision, pullNumber, kind);
-        var out = new LinkedHashMap<String, Object>();
-        for (var row : rows) {
-            out.put(String.valueOf(row.get("field_key")).toLowerCase(), row.get("field_value"));
-        }
+            SELECT m.field_key,m.field_value
+            FROM provider_review_metadata m JOIN snapshot_pull_requests pr ON pr.repository_id=m.repository_id
+              AND pr.repository_revision=m.repository_revision AND pr.pull_number=m.pull_number
+            JOIN repositories r ON r.id=m.repository_id AND r.enabled AND r.configuration_revision=m.repository_revision
+            JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+            WHERE m.repository_id=? AND m.repository_revision=? AND m.pull_number=? AND m.kind=?
+              AND pr.head_commit=? AND m.evidence->>'headCommit'=pr.head_commit
+            ORDER BY m.field_key
+            """,team,repositoryId,repositoryRevision,pullNumber,kind,headCommit);
+        var out = new LinkedHashMap<String,Object>();
+        for (var row : rows) out.put(String.valueOf(row.get("field_key")).toLowerCase(java.util.Locale.ROOT),row.get("field_value"));
         return out;
     }
 }

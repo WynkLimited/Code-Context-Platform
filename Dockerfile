@@ -5,11 +5,11 @@ COPY pom.xml .
 RUN mvn -B -q -DskipTests dependency:go-offline
 RUN curl -fL --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.2.21/kotlin-compiler-2.2.21.zip -o /tmp/kotlin.zip \
     && echo "a623871f1cd9c938946948b70ef9170879f0758043885bbd30c32f024e511714  /tmp/kotlin.zip" | sha256sum -c - \
-    && mkdir -p /opt/kotlin && cd /opt/kotlin && jar xf /tmp/kotlin.zip && chmod +x kotlinc/bin/*
+    && mkdir -p /opt/kotlin && cd /opt/kotlin && jar xf /tmp/kotlin.zip && chmod +x kotlinc/bin/* && rm -f kotlinc/lib/kotlin-main-kts.jar
 COPY src ./src
 RUN mvn -B -DskipTests package
 
-FROM eclipse-temurin:21-jdk-noble@sha256:dc333cdac241f073941f043792f2a2f9b790bfe7cd98ef2843c08880986708de
+FROM eclipse-temurin:21-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
 RUN apt-get update && apt-get install -y --no-install-recommends git python3 python3-venv ca-certificates gosu \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/graphify && /opt/graphify/bin/pip install --no-cache-dir 'graphifyy[ollama]==0.9.118' \
