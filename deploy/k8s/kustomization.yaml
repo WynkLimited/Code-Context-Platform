@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - app.yaml
+  - configmap.yaml
+  - network-policy.yaml
+  - ollama.yaml
+  - postgres.yaml
+  - postgres-init.yaml
+  - preflight-job.yaml
+  - storage.yaml
+  - zoekt.yaml
+images:
+  - name: pgvector/pgvector
+    digest: sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21
+  - name: ghcr.io/sourcegraph/zoekt
+    digest: sha256:deb238e0c4ca1e2206c056e60fc95ed6510d2aa64a503ca7b344a38c832dcf50
+  - name: ollama/ollama
+    digest: sha256:6c76395793f40a5e78f120e880ca82c67e39eb908ad90eee8ce755535529d0ec

@@ -18,3 +18,28 @@ spec:
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
     - to: [{ipBlock: {cidr: 0.0.0.0/0}}]
       ports: [{protocol: TCP, port: 443}]
+
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: code-context-preflight-dependency-access, namespace: code-context}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app, operator: In, values: [postgres, zoekt, ollama]}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: code-context-preflight}}}]
+      ports: [{protocol: TCP, port: 5432}, {protocol: TCP, port: 6070}, {protocol: TCP, port: 11434}]
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: code-context-model-pull, namespace: code-context}
+spec:
+  podSelector: {matchLabels: {app: ollama}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: ollama-model-pull}}}]
+      ports: [{protocol: TCP, port: 11434}]
