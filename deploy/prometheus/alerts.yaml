@@ -63,4 +63,4 @@ groups:
           severity: warning
         annotations:
           summary: Push-to-text-ready lag exceeds the 60s pilot target
-          description: p95 claim/push to TEXT readiness is above sixty seconds.
+          description: p95 time from signed webhook receipt to TEXT readiness is above sixty seconds.

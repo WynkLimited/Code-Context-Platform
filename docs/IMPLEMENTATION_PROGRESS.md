@@ -9,6 +9,12 @@ Baseline main `e0d2649`. Verified GitHub run 47186125079 concluded success on `f
 **Checkpoint.** Real PostgreSQL 17 graph regression passed on the working tree. It exercises two contract hops with equal symbol names across repos, reverse traversal, preserved confidence, missing materialized links and denied intermediate access. Runtime and core-only changes are in progress. Next verify migration, telemetry and core-only publication, then operational and release gates. Production decision remains **NO-GO**.
 
 
+## December 10 feature branch checkpoints
+
+Branch `codex/ccp-prd-completion`. `f1916e9` records authorized, revision-aware traversal through existing contract links and runtime observations. The disposable V1–V34 regression batch passed 9 tests. The full Java unit suite passed 409 tests with zero failures, errors or skips. [Hosted CI for f1916e9](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48530332025) was dispatched. Its candidate scan is under investigation.
+
+`c7906e0` passes dependency-bearing SCIP on the local pinned, no-network compiler image with JAR content fingerprinting. The producer consumes an approved build's read-only dependency bundle. Hosted and Kubernetes producer acceptance remain open. The next checkpoint measures time from signed webhook receipt to the commit's TEXT-ready event. Representative time to the first correct search result remains unmeasured.
+
 ## Hosted CCP-01–25 development closure — December 4, 2026
 
 **Internally executable development: CLOSED on hosted green. Production readiness: NO-GO until staging/real-environment acceptance.**

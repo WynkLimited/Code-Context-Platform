@@ -43,7 +43,9 @@ public class PlatformMetrics {
         this.cleanupFailed = Counter.builder("ccp_cleanup_outbox_failed").register(registry);
         this.textReady = Counter.builder("ccp_text_ready_total").register(registry);
         this.mcpLatency = Timer.builder("ccp_mcp_tool_latency_seconds").register(registry);
-        this.textReadyLag = Timer.builder("ccp_push_to_text_ready_seconds").register(registry);
+        this.textReadyLag = Timer.builder("ccp_push_to_text_ready_seconds")
+                .serviceLevelObjectives(Duration.ofSeconds(15),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(120))
+                .publishPercentileHistogram().register(registry);
     }
 
     public void indexClaimed() { indexClaimed.increment(); }

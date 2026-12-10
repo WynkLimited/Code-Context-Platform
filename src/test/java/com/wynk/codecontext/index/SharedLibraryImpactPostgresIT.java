@@ -69,6 +69,7 @@ class SharedLibraryImpactPostgresIT {
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
     @Autowired Flyway flyway;
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
     @Autowired RepositoryStore repositories;
     @Autowired PostgresContractIndexStore contractIndexes;
     @Autowired IndexingService indexing;
@@ -811,7 +812,13 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
             String nextSha;
             try (Git git = Git.open(source.toFile())) { nextSha = git.getRepository().resolve("HEAD").name(); }
             assertNotEquals(priorSha, nextSha);
-            UUID job = indexing.enqueue("Fixture", "early-text-service", nextSha, "early-text:"+UUID.randomUUID());
+            var lag=meters.get("ccp_push_to_text_ready_seconds").timer();
+            long samplesBefore=lag.count();
+            var branch=repositories.find("Fixture","early-text-service").orElseThrow().defaultBranch();
+            var accepted=githubSnapshotEvent("push",Map.of("ref","refs/heads/"+branch,"after",nextSha,
+                    "repository",Map.of("full_name","Fixture/early-text-service")));
+            assertTrue(accepted.path("accepted").asBoolean(),accepted.toString());
+            UUID job=UUID.fromString(accepted.path("jobId").asText());
             indexing.poll();
 
             UUID textGeneration = null;
@@ -831,6 +838,8 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
                 Thread.sleep(100);
             }
             assertNotNull(textGeneration, "text_ready must publish before embeddings finish under the hold");
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5))
+                    .until(() -> lag.count()>samplesBefore);
 
             var mcp = new LifecycleMcp(API_KEY);
             String key = "Fixture/early-text-service";

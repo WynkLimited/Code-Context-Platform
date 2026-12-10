@@ -289,8 +289,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                 if(textGeneration==null) {
                     textGeneration=publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,true);
                     zoekt.index(repo,root,textGeneration,sha);
-                    publication.publishReadiness(repo.id(),repositorySnapshot.revision(),textGeneration,lease,GenerationPublication.Readiness.TEXT);
-                    metrics.textBecameReady(null);
+                    publishTextReadiness(repo,repositorySnapshot.revision(),textGeneration,lease,jobId,sha);
                 }
             }
             // Corrupt or mismatched inbox artifacts must not fail AST/Kotlin/Graphify indexing.
@@ -305,8 +304,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             if (!job.isolatedSnapshot && !sha.equals(published)) {
                 textGeneration=publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,false);
                 zoekt.index(repo,root,textGeneration,sha);
-                publication.publishReadiness(repo.id(),repositorySnapshot.revision(),textGeneration,lease,GenerationPublication.Readiness.TEXT);
-                metrics.textBecameReady(null);
+                publishTextReadiness(repo,repositorySnapshot.revision(),textGeneration,lease,jobId,sha);
             }
             EmbeddingSpace embeddingSpace = embeddings == null ? null : EmbeddingSpace.current(embeddings,props.embeddingDimensions());
             String fingerprint = embeddingSpace == null ? null : embeddingSpace.fingerprint();
@@ -350,8 +348,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             boolean textAlreadyReady=textGeneration!=null;
             if(!textAlreadyReady) {
                 zoekt.index(repo,root,gen,sha);
-                publication.publishReadiness(repo.id(),repositorySnapshot.revision(),gen,lease,GenerationPublication.Readiness.TEXT);
-                    metrics.textBecameReady(null);
+                publishTextReadiness(repo,repositorySnapshot.revision(),gen,lease,jobId,sha);
             }
             Map<String,String> oldFiles=previous==null?Map.of():jdbc.query("SELECT file_path,blob_sha FROM generation_files WHERE generation_id=?",rs->{Map<String,String> m=new HashMap<>();while(rs.next())m.put(rs.getString(1),rs.getString(2));return m;},previous);
             boolean embeddingsRequired=embeddingSpace != null;
@@ -428,6 +425,27 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             retryJob(jobId,job,e);
         }
     }
+    private void publishTextReadiness(RepositoryRecord repo,long revision,UUID generation,
+                                      RepositoryIndexLeaseManager.Lease lease,UUID jobId,String commit) {
+        publication.publishReadiness(repo.id(),revision,generation,lease,GenerationPublication.Readiness.TEXT);
+        try {
+            Long lagMs=jdbc.queryForObject("""
+                SELECT floor(extract(epoch FROM (e.ready_at-min(d.received_at)))*1000)::bigint
+                FROM generation_readiness_events e
+                JOIN index_jobs j ON j.id=? AND j.requested_commit_sha=?
+                JOIN webhook_deliveries d ON d.job_id=j.id AND d.repository_id=j.repository_id
+                WHERE e.generation_id=? AND e.capability='TEXT' AND d.received_at<=e.ready_at
+                GROUP BY e.ready_at
+                """,Long.class,jobId,commit,generation);
+            metrics.textBecameReady(lagMs==null?null:java.time.Duration.ofMillis(lagMs));
+        } catch (org.springframework.dao.EmptyResultDataAccessException noMatchingPush) {
+            metrics.textBecameReady(null);
+        } catch (org.springframework.dao.DataAccessException metricsFailure) {
+            metrics.textBecameReady(null);
+            LOGGER.warn("text readiness metric lookup failed: {}",AuditRedaction.redact(metricsFailure.toString()));
+        }
+    }
+
     private boolean matchesScip(UUID generation,ScipArtifact scip) {
         return scip==null||Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT scip_fingerprint=? FROM index_generations WHERE id=?",Boolean.class,scip.fingerprint(),generation));
