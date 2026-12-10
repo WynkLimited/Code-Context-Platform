@@ -133,8 +133,8 @@ public class MixedGraphTraversal {
                 SELECT coalesce(nullif(source.qualified_name,''),source.symbol), coalesce(nullif(target.qualified_name,''),target.symbol,''), e.edge_type, coalesce(e.evidence,''), e.confidence,
                        r.owner||'/'||r.name, g.commit_sha, g.id, source.file_path, source.start_line,r.id
                 FROM code_edges e
-                JOIN code_nodes source ON source.id=e.source_node
-                LEFT JOIN code_nodes target ON target.id=e.target_node
+                JOIN code_nodes source ON source.id=e.source_node AND source.generation_id=e.generation_id
+                LEFT JOIN code_nodes target ON target.id=e.target_node AND target.generation_id=e.generation_id
                 JOIN index_generations g ON g.id=e.generation_id
                 JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
@@ -147,9 +147,9 @@ public class MixedGraphTraversal {
                        edge.evidence, edge.confidence, r.owner||'/'||r.name, g.commit_sha, g.id,
                        site.file_path, site.start_line,r.id
                 FROM semantic_call_edges edge
-                JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id
-                LEFT JOIN semantic_symbols target ON target.id=edge.target_symbol_id
-                JOIN semantic_call_sites site ON site.id=edge.call_site_id
+                JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id AND caller.generation_id=edge.generation_id
+                LEFT JOIN semantic_symbols target ON target.id=edge.target_symbol_id AND target.generation_id=edge.generation_id
+                JOIN semantic_call_sites site ON site.id=edge.call_site_id AND site.generation_id=edge.generation_id
                 JOIN index_generations g ON g.id=edge.generation_id
                 JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
@@ -168,8 +168,8 @@ public class MixedGraphTraversal {
                 SELECT coalesce(nullif(source.qualified_name,''),source.symbol), coalesce(nullif(target.qualified_name,''),target.symbol,''), e.edge_type, coalesce(e.evidence,''), e.confidence,
                        r.owner||'/'||r.name, g.commit_sha, g.id, source.file_path, source.start_line,r.id
                 FROM code_edges e
-                JOIN code_nodes source ON source.id=e.source_node
-                JOIN code_nodes target ON target.id=e.target_node
+                JOIN code_nodes source ON source.id=e.source_node AND source.generation_id=e.generation_id
+                JOIN code_nodes target ON target.id=e.target_node AND target.generation_id=e.generation_id
                 JOIN index_generations g ON g.id=e.generation_id
                 JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
@@ -182,9 +182,9 @@ public class MixedGraphTraversal {
                        edge.evidence, edge.confidence, r.owner||'/'||r.name, g.commit_sha, g.id,
                        site.file_path, site.start_line,r.id
                 FROM semantic_call_edges edge
-                JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id
-                JOIN semantic_symbols target ON target.id=edge.target_symbol_id
-                JOIN semantic_call_sites site ON site.id=edge.call_site_id
+                JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id AND caller.generation_id=edge.generation_id
+                JOIN semantic_symbols target ON target.id=edge.target_symbol_id AND target.generation_id=edge.generation_id
+                JOIN semantic_call_sites site ON site.id=edge.call_site_id AND site.generation_id=edge.generation_id
                 JOIN index_generations g ON g.id=edge.generation_id
                 JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?

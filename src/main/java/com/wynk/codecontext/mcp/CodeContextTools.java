@@ -644,7 +644,7 @@ public class CodeContextTools {
         result.put("ownership",ownership.subList(0,Math.min(100,ownership.size())));
         result.put("ownershipTruncated",ownership.size()>100);
         result.put("applicableRules",applicableRules.resolve(Path.of(repo.mirrorPath()),head.commit(),paths));
-        result.put("ruleCatalogueHints",ruleCatalogue==null?List.of():ruleCatalogue.hintsForPaths(paths));
+        result.put("ruleCatalogueHints",ruleCatalogue==null?List.of():ruleCatalogue.hintsForPaths(team(),paths));
         result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(team(),repo.id(),providerRevision,pullNumber,head.commit()));
         return result;
     }

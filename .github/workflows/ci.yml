@@ -94,7 +94,7 @@ jobs:
           python3 -m unittest discover -s scripts/tests -v 2>&1 | tee target/script-tests.log
       - name: Verify Prometheus alert rules
         run: |
-          docker run --rm --network none --read-only \
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=$GITHUB_WORKSPACE/deploy/prometheus,target=/rules,readonly" \
             --workdir /rules --entrypoint /bin/promtool \
             'prom/prometheus:v3.9.1@sha256:1f0f50f06acaceb0f5670d2c8a658a599affe7b0d8e78b898c1035653849a702' \
