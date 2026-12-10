@@ -280,17 +280,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
                 SELECT EXISTS(SELECT 1 FROM index_generations WHERE repository_id=? AND repository_revision=?
                     AND commit_sha=? AND snapshot_ready)
                 """,Boolean.class,repo.id(),repositorySnapshot.revision(),sha))) {
-                textGeneration=jdbc.query("""
-                    SELECT id FROM index_generations WHERE repository_id=? AND repository_revision=?
-                      AND commit_sha=? AND isolated_snapshot AND text_ready AND embedding_metadata='{}'::jsonb
-                    ORDER BY generation DESC LIMIT 1
-                    """,(rs,n)->rs.getObject(1,UUID.class),repo.id(),repositorySnapshot.revision(),sha)
-                        .stream().findFirst().orElse(null);
-                if(textGeneration==null) {
-                    textGeneration=publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,true);
-                    zoekt.index(repo,root,textGeneration,sha);
-                    publishTextReadiness(repo,repositorySnapshot.revision(),textGeneration,lease,jobId,sha);
-                }
+                textGeneration=stageText(repo,repositorySnapshot.revision(),root,sha,true,lease,jobId);
             }
             // Corrupt or mismatched inbox artifacts must not fail AST/Kotlin/Graphify indexing.
             ScipArtifact scip=null;
@@ -302,9 +292,7 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             }
             String published=jdbc.query("SELECT commit_sha FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getString(1),repo.id()).stream().findFirst().orElse(null);
             if (!job.isolatedSnapshot && !sha.equals(published)) {
-                textGeneration=publication.createGeneration(repo.id(),repositorySnapshot.revision(),sha,false);
-                zoekt.index(repo,root,textGeneration,sha);
-                publishTextReadiness(repo,repositorySnapshot.revision(),textGeneration,lease,jobId,sha);
+                textGeneration=stageText(repo,repositorySnapshot.revision(),root,sha,false,lease,jobId);
             }
             EmbeddingSpace embeddingSpace = embeddings == null ? null : EmbeddingSpace.current(embeddings,props.embeddingDimensions());
             String fingerprint = embeddingSpace == null ? null : embeddingSpace.fingerprint();
@@ -425,6 +413,22 @@ WITH candidate AS (SELECT j.id FROM index_jobs j JOIN repositories r ON r.id=j.r
             retryJob(jobId,job,e);
         }
     }
+    private UUID stageText(RepositoryRecord repo,long revision,Path root,String commit,boolean isolated,
+                           RepositoryIndexLeaseManager.Lease lease,UUID jobId) throws Exception {
+        // Empty metadata identifies attempts that never began writing analyzer facts.
+        var staged=jdbc.query("""
+            SELECT id FROM index_generations
+             WHERE repository_id=? AND repository_revision=? AND commit_sha=? AND isolated_snapshot=?
+               AND text_ready AND NOT published AND NOT snapshot_ready AND embedding_metadata='{}'::jsonb
+             ORDER BY generation DESC LIMIT 1
+            """,(rs,n)->rs.getObject(1,UUID.class),repo.id(),revision,commit,isolated).stream().findFirst();
+        if(staged.isPresent()) return staged.get();
+        UUID generation=publication.createGeneration(repo.id(),revision,commit,isolated);
+        zoekt.index(repo,root,generation,commit);
+        publishTextReadiness(repo,revision,generation,lease,jobId,commit);
+        return generation;
+    }
+
     private void publishTextReadiness(RepositoryRecord repo,long revision,UUID generation,
                                       RepositoryIndexLeaseManager.Lease lease,UUID jobId,String commit) {
         publication.publishReadiness(repo.id(),revision,generation,lease,GenerationPublication.Readiness.TEXT);

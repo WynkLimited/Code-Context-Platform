@@ -53,10 +53,19 @@ class CoreOnlyPublicationPostgresIT {
                 Files.writeString(source.resolve("Example.java"),"class Example { void "+method+"() {} }");
                 git.add().addFilepattern(".").call();
                 String sha=git.commit().setMessage(method).setAuthor("fixture","fixture@example.test").call().name();
+                UUID staged=null;
+                if(old==null) {
+                    staged=jdbc.queryForObject("""
+                        INSERT INTO index_generations(repository_id,generation,commit_sha,repository_revision,text_ready)
+                        VALUES(?,1,?,1,true) RETURNING id
+                        """,UUID.class,repo.id(),sha);
+                    ctx.getBean(com.wynk.codecontext.search.ZoektIndexer.class).index(repo,source,staged,sha);
+                }
                 UUID job=index.enqueue("fixture","core",sha,UUID.randomUUID().toString());
                 await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> assertEquals("SUCCEEDED",jdbc.queryForObject(
                     "SELECT state||coalesce(': '||error,'') FROM index_jobs WHERE id=?",String.class,job)));
                 var complete=repos.resolveGeneration("readers",repo.id(),sha,RepositoryStore.Capability.COMPLETE).orElseThrow();
+                if(staged!=null) assertEquals(staged,complete.generation(),"retry must reuse the staged text generation");
                 assertTrue(repos.resolveGeneration("readers",repo.id(),sha,RepositoryStore.Capability.EMBEDDINGS).isEmpty());
                 assertEquals("disabled",jdbc.queryForObject("SELECT embedding_metadata->>'mode' FROM index_generations WHERE id=?",String.class,complete.generation()));
                 assertTrue(jdbc.queryForObject("SELECT count(*) FROM code_nodes WHERE generation_id=? AND symbol=?",Integer.class,complete.generation(),method)>0);
