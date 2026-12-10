@@ -67,6 +67,12 @@ public class PlatformMetrics {
         if (error) mcpErrors.increment();
         String toolLabel = sanitizeTool(tool);
         String outcomeLabel = sanitizeOutcome(error ? "ERROR" : outcome);
+        if (sample!=null && ("COMPLETE".equals(outcomeLabel) || "NO_MATCHES".equals(outcomeLabel))) {
+            sample.stop(Timer.builder("ccp_mcp_success_latency_seconds")
+                    .tag("tool",toolLabel)
+                    .serviceLevelObjectives(Duration.ofMillis(100),Duration.ofMillis(200),Duration.ofMillis(300),Duration.ofSeconds(1))
+                    .publishPercentileHistogram().register(registry));
+        }
         Counter.builder("ccp_mcp_tool_outcomes_total")
                 .tag("tool", toolLabel)
                 .tag("outcome", outcomeLabel)

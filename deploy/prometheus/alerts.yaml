@@ -64,3 +64,13 @@ groups:
         annotations:
           summary: Push-to-text-ready lag exceeds the 60s pilot target
           description: p95 time from signed webhook receipt to TEXT readiness is above sixty seconds.
+
+
+      - alert: CodeContextSuccessfulToolLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(ccp_mcp_success_latency_seconds_bucket[15m])) by (tool, le)) >= 0.3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Successful MCP tool latency exceeds 300 ms
+          description: The p95 for successful requests to {{ $labels.tool }} has reached the latency target.

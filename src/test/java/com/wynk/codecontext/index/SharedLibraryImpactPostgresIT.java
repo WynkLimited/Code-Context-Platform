@@ -1513,6 +1513,24 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertTrue(observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText().endsWith("GET:/marker"),
                 observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText());
         assertTrue(observationEvidence.path("events_per_second").asDouble()>0);
+        assertEquals("STATIC_ROUTE_CANDIDATES",observationEvidence.path("edgeReconciliation").asText());
+        UUID priorDeployment=UUID.randomUUID();
+        var earlier=new java.util.HashMap<String,Object>(deployment);
+        earlier.put("commit",currentCommit);
+        earlier.put("startedAt",now.minusSeconds(190).toString());
+        assertEquals(200,evidenceRequest(key+"/deployments/"+priorDeployment,earlier,"integration-admin-token").statusCode());
+        String healthPath=key+"/deployments/"+priorDeployment+"/health/"+UUID.randomUUID();
+        var health=Map.of("outcome","GOOD","observedAt",now.minusSeconds(175).toString(),"evidenceKey","release-check");
+        assertEquals(403,evidenceRequest(healthPath,health,API_KEY).statusCode());
+        assertEquals(200,evidenceRequest(healthPath,health,"integration-admin-token").statusCode());
+        assertEquals(200,evidenceRequest(healthPath,health,"integration-admin-token").statusCode());
+        var attested=structuredToolPayload(mcp.tool("incident_context",Map.<String,Object>of("repository",key,
+                "service","revision-service","environment","production","asOf",Instant.now().toString(),"lookbackHours",1)));
+        var knownGood=attested.path("deployments").path(0).path("lastKnownGood");
+        assertEquals("ATTESTED_GOOD",knownGood.path("status").asText(),attested.toString());
+        assertEquals(currentCommit,knownGood.path("commit").asText());
+        assertEquals("release-check",knownGood.path("evidence").asText());
+
         var deniedIncident=other.tool("incident_context",incidentArgs);
         assertTrue(deniedIncident.path("result").path("isError").asBoolean()||deniedIncident.path("error").isObject());
     }

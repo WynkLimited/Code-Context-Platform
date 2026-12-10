@@ -730,7 +730,10 @@ public class CodeContextTools {
         var deployments=jdbc.queryForList("""
             SELECT d.id,d.service,d.environment,d.commit_sha AS commit,d.artifact_digest,d.started_at,d.ended_at,
                    (d.ended_at IS NULL OR d.ended_at>?) AS active_at_cutoff,generation.id AS generation,
-                   CASE WHEN generation.id IS NULL THEN 'UNAVAILABLE' ELSE 'READY' END AS "snapshotStatus"
+                   CASE WHEN generation.id IS NULL THEN 'UNAVAILABLE' ELSE 'READY' END AS "snapshotStatus",
+                   known_good.id AS good_deployment,known_good.commit AS good_commit,
+                   known_good.event AS good_event,known_good.observed_at AS good_observed_at,
+                   known_good.evidence_key AS good_evidence,known_good.generation AS good_generation
             FROM deployments d JOIN repositories r ON r.id=d.repository_id AND r.enabled AND r.configuration_revision=d.repository_revision
             JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
             LEFT JOIN LATERAL (
@@ -738,14 +741,39 @@ public class CodeContextTools {
                   AND g.commit_sha=d.commit_sha AND (g.published OR g.snapshot_ready)
                 ORDER BY g.generation DESC LIMIT 1
             ) generation ON true
+            LEFT JOIN LATERAL (
+                SELECT prior.id,prior.commit_sha AS commit,h.id AS event,h.observed_at,h.evidence_key,
+                       prior_generation.id AS generation
+                FROM deployments prior
+                JOIN LATERAL (SELECT id,outcome,observed_at,evidence_key FROM deployment_health_events
+                    WHERE deployment_id=prior.id AND observed_at<=? AND recorded_at<=?
+                    ORDER BY observed_at DESC LIMIT 1) h ON h.outcome='GOOD'
+                LEFT JOIN LATERAL (SELECT id FROM index_generations WHERE repository_id=prior.repository_id
+                    AND repository_revision=prior.repository_revision AND commit_sha=prior.commit_sha
+                    AND (published OR snapshot_ready) ORDER BY generation DESC LIMIT 1) prior_generation ON true
+                WHERE prior.repository_id=d.repository_id AND prior.repository_revision=d.repository_revision
+                  AND prior.environment=d.environment AND prior.service=d.service
+                  AND prior.commit_sha<>d.commit_sha AND prior.started_at<d.started_at AND prior.recorded_at<=?
+                ORDER BY prior.started_at DESC,h.observed_at DESC,prior.id LIMIT 1
+            ) known_good ON (d.ended_at IS NULL OR d.ended_at>?)
             WHERE d.repository_id=? AND d.service=? AND d.environment=? AND d.started_at<=?
               AND (d.ended_at IS NULL OR d.ended_at>?) AND d.recorded_at<=?
             ORDER BY d.started_at DESC,d.id LIMIT 51
-            """,to,team(),repo.id(),service,environment,to,from,to);
+            """,to,team(),to,to,to,to,repo.id(),service,environment,to,from,to);
         var results=deployments.subList(0,Math.min(50,deployments.size()));
         for(var deployment:results) {
             if(deployment.get("generation") instanceof UUID generation && deployment.get("commit") instanceof String deployedCommit)
                 deployment.put("resolvedRevision",java.util.Map.of("commit",deployedCommit,"generation",generation.toString()));
+            var baseline=new java.util.LinkedHashMap<String,Object>();
+            var good=deployment.remove("good_deployment");
+            baseline.put("status",good==null?"UNAVAILABLE":"ATTESTED_GOOD");
+            baseline.put("deployment",good);
+            baseline.put("commit",deployment.remove("good_commit"));
+            baseline.put("event",deployment.remove("good_event"));
+            baseline.put("observedAt",deployment.remove("good_observed_at"));
+            baseline.put("evidence",deployment.remove("good_evidence"));
+            baseline.put("generation",deployment.remove("good_generation"));
+            deployment.put("lastKnownGood",baseline);
         }
         var observations=jdbc.queryForList("""
             SELECT o.id,o.kind,o.destination,o.http_method,o.window_start,o.window_end,o.event_count,o.evidence_key,
@@ -818,22 +846,6 @@ public class CodeContextTools {
                 && service.equals(row.get("destination_service"))).toList());
         result.put("downstream",observationPage.stream().filter(row -> repo.key().equals(row.get("source_repository"))
                 && service.equals(row.get("source_service"))).toList());
-        var active=results.stream().filter(row->Boolean.TRUE.equals(row.get("active_at_cutoff"))).toList();
-        // Rolling deployments can have several active revisions. Select a baseline independently for each.
-        for(var current:active) {
-            var knownGood=jdbc.queryForList("""
-                SELECT d.id,d.commit_sha AS commit,h.id AS event,h.observed_at,h.evidence_key
-                FROM deployments d JOIN repositories r ON r.id=d.repository_id AND r.enabled AND r.configuration_revision=d.repository_revision
-                JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-                JOIN LATERAL (SELECT id,outcome,observed_at,evidence_key FROM deployment_health_events
-                    WHERE deployment_id=d.id AND observed_at<=? AND recorded_at<=?
-                    ORDER BY observed_at DESC LIMIT 1) h ON h.outcome='GOOD'
-                WHERE d.repository_id=? AND d.service=? AND d.environment=? AND d.commit_sha<>?
-                  AND d.started_at<? AND d.recorded_at<=?
-                ORDER BY d.started_at DESC,h.observed_at DESC,d.id LIMIT 1
-                """,team(),to,to,repo.id(),service,environment,current.get("commit"),current.get("started_at"),to);
-            current.put("lastKnownGood",knownGood.isEmpty()?java.util.Map.of("status","UNAVAILABLE"):knownGood.getFirst());
-        }
         result.put("runtimeCoverage",observations.isEmpty()?"NO_AUTHORIZED_OBSERVATIONS_IN_WINDOW":"OBSERVED_SERVICE_LEVEL");
         result.put("truncated",deployments.size()>50||observations.size()>100);
         result.put("coverage",results.isEmpty()?"INCOMPLETE":"RUNTIME_EVIDENCE");
