@@ -80,8 +80,8 @@ public class ServiceRegistryService {
                 JOIN repositories r ON r.id = s.repository_id AND r.enabled
                 JOIN team_repository_access a ON a.repository_id = r.id AND a.team = ?
                 WHERE lower(sa.alias) = lower(?) AND sa.environment IN (?, '*')
-                ORDER BY (sa.environment = ?) DESC, sa.confidence DESC, s.name
-                LIMIT 1
+                ORDER BY (sa.environment = ?) DESC, sa.confidence DESC, s.name, s.id
+                LIMIT 101
                 """, (rs, n) -> new ResolvedService(
                 rs.getObject("id", UUID.class),
                 rs.getString("name"),
@@ -92,7 +92,11 @@ public class ServiceRegistryService {
                 "DEPLOY_SERVICE".equals(rs.getString("alias_type")) || "SPRING_APP_NAME".equals(rs.getString("alias_type"))
                         ? "EXACT" : "DERIVED"),
                 team, candidate, env, env);
-        return rows.stream().findFirst();
+        if (rows.isEmpty() || rows.size()==101) return Optional.empty();
+        var first=rows.getFirst();
+        boolean ambiguous=rows.stream().filter(row -> row.environment().equals(first.environment()))
+                .anyMatch(row -> !row.serviceId().equals(first.serviceId()));
+        return ambiguous ? Optional.empty() : Optional.of(first);
     }
 
     public UUID upsertService(UUID repositoryId, String name, String modulePath, String ownerTeam) {
@@ -154,21 +158,21 @@ public class ServiceRegistryService {
     }
 
     /** Resolve a URL or host statically against discovered repository aliases or k8s DNS conventions. */
-    public static Optional<String> resolveTargetServiceFromUrl(String urlOrHost, String fallbackOwnerService,
+    public static Optional<String> resolveTargetServiceFromUrl(String urlOrHost, String environment,
                                                              List<ServiceAlias> knownAliases) {
         if (urlOrHost == null || urlOrHost.isBlank()) return Optional.empty();
         String host = extractHost(urlOrHost);
         if (host == null || host.isBlank() || host.contains("${")) return Optional.empty();
         if (knownAliases != null) {
-            for (var alias : knownAliases) {
-                if (alias.alias().equalsIgnoreCase(host)) {
-                    return Optional.of(alias.serviceName());
-                }
-            }
+            var matching=knownAliases.stream().filter(alias -> alias.alias().equalsIgnoreCase(host)).toList();
+            var exact=matching.stream().filter(alias -> alias.environment().equals(environment)).toList();
+            var candidates=(exact.isEmpty() ? matching.stream().filter(alias -> "*".equals(alias.environment())) : exact.stream())
+                    .map(ServiceAlias::serviceName).distinct().toList();
+            if (!matching.isEmpty()) return candidates.size()==1 ? Optional.of(candidates.getFirst()) : Optional.empty();
         }
         // Standard Kubernetes DNS: <service>.<namespace>.svc.cluster.local or <service>.svc
         String lowerHost = host.toLowerCase(Locale.ROOT);
-        if (lowerHost.contains(".svc")) {
+        if (lowerHost.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)?\\.svc(?:\\.cluster\\.local)?")) {
             String svc = lowerHost.substring(0, lowerHost.indexOf('.'));
             if (!svc.isBlank()) return Optional.of(normalizeServiceName(svc));
         }

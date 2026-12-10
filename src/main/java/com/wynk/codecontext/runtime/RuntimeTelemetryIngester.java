@@ -69,32 +69,40 @@ public class RuntimeTelemetryIngester {
             VALUES(?,?,?,?, 'QUEUED')
             ON CONFLICT(environment,window_start,window_end) DO NOTHING
             """, environment, METRIC, Timestamp.from(start), Timestamp.from(end));
-        List<UUID> claimed = jdbc.query("""
+        jdbc.update("""
+            UPDATE runtime_ingestion_checkpoints SET state='FAILED',error='ingestion worker expired',updated_at=now()
+            WHERE environment=? AND state='RUNNING' AND attempt>=3 AND updated_at<now()-interval '10 minutes'
+            """,environment);
+        List<Claim> claimed = jdbc.query("""
             WITH candidate AS (
               SELECT id FROM runtime_ingestion_checkpoints
-               WHERE state='QUEUED' AND available_at<=now()
+               WHERE environment=? AND attempt<3
+                 AND ((state='QUEUED' AND available_at<=now())
+                   OR (state='RUNNING' AND updated_at<now()-interval '10 minutes'))
                ORDER BY available_at FOR UPDATE SKIP LOCKED LIMIT 1)
             UPDATE runtime_ingestion_checkpoints c
                SET state='RUNNING',attempt=attempt+1,updated_at=now()
               FROM candidate WHERE c.id=candidate.id
-            RETURNING c.id
-            """, (rs, n) -> rs.getObject(1, UUID.class));
+            RETURNING c.id,c.attempt,c.window_start,c.window_end
+            """, (rs, n) -> new Claim(rs.getObject(1,UUID.class),rs.getInt(2),
+                    rs.getTimestamp(3).toInstant(),rs.getTimestamp(4).toInstant()),environment);
         if (claimed.isEmpty()) return;
         process(claimed.getFirst());
     }
 
-    private void process(UUID id) {
-        Map<String, Object> row = jdbc.queryForMap("""
-            SELECT environment,window_start,window_end,attempt FROM runtime_ingestion_checkpoints WHERE id=?
-            """, id);
+    private record Claim(UUID id, int attempt, Instant start, Instant end) {}
+
+    private void process(Claim claim) {
         try {
-            Instant start = ((Timestamp) row.get("window_start")).toInstant();
-            Instant end = ((Timestamp) row.get("window_end")).toInstant();
+            Instant start = claim.start();
+            Instant end = claim.end();
             JsonNode matrix = query(start, end);
             int accepted = 0;
             int rejected = 0;
             var digest = MessageDigest.getInstance("SHA-256");
-            for (JsonNode series : matrix.path("data").path("result")) {
+            var seriesBatch=matrix.path("data").path("result");
+            if (!seriesBatch.isArray() || seriesBatch.size()>2500) throw new IOException("invalid or oversized metric batch");
+            for (JsonNode series : seriesBatch) {
                 try {
                     accepted += persist(series, digest);
                 } catch (Exception failure) {
@@ -106,8 +114,8 @@ public class RuntimeTelemetryIngester {
                 UPDATE runtime_ingestion_checkpoints
                    SET state='SUCCEEDED',observations_accepted=?,observations_rejected=?,
                        evidence_digest=?,error=NULL,updated_at=now()
-                 WHERE id=?
-                """, accepted, rejected, HexFormat.of().formatHex(digest.digest()), id);
+                 WHERE id=? AND state='RUNNING' AND attempt=?
+                """, accepted, rejected, HexFormat.of().formatHex(digest.digest()), claim.id(),claim.attempt());
         } catch (Exception failure) {
             String message = AuditRedaction.redact(String.valueOf(failure.getMessage()));
             if (message.length() > 500) message = message.substring(0, 500);
@@ -116,8 +124,8 @@ public class RuntimeTelemetryIngester {
                    SET state=CASE WHEN attempt>=3 THEN 'FAILED' ELSE 'QUEUED' END,
                        error=?, updated_at=now(),
                        available_at=now() + make_interval(secs => LEAST(300, 5 * power(2, GREATEST(attempt-1,0))::int))
-                 WHERE id=?
-                """, message, id);
+                 WHERE id=? AND state='RUNNING' AND attempt=?
+                """, message, claim.id(),claim.attempt());
         }
     }
 

@@ -61,6 +61,18 @@ class JavaHttpClientAstExtractorTest {
     }
 
     @Test
+    void rejectsAmbiguityAndDoesNotCrossEnvironmentAliases() {
+        var aliases=List.of(
+                new ServiceRegistryService.ServiceAlias("ledger-staging","INGRESS_HOST","ledger.internal","staging","fixture",0.9),
+                new ServiceRegistryService.ServiceAlias("ledger-prod","INGRESS_HOST","ledger.internal","prod","fixture",0.9),
+                new ServiceRegistryService.ServiceAlias("backup-prod","INGRESS_HOST","ledger.internal","prod","fixture",0.8));
+        assertEquals("ledger-staging",ServiceRegistryService.resolveTargetServiceFromUrl(
+                "https://ledger.internal","staging",aliases).orElseThrow());
+        assertTrue(ServiceRegistryService.resolveTargetServiceFromUrl("https://ledger.internal","prod",aliases).isEmpty());
+        assertTrue(ServiceRegistryService.resolveTargetServiceFromUrl("https://ledger.internal","local",aliases).isEmpty());
+    }
+
+    @Test
     void discoversAliasesFromCodeContextYamlAndK8sManifests() {
         var files = List.of(
                 new ExtractorFileSupport.SourceFile(".codecontext.yaml",

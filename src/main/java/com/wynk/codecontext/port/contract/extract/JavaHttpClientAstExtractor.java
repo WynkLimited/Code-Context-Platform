@@ -282,10 +282,10 @@ final class JavaHttpClientAstExtractor {
 
             Optional<String> targetService = Optional.empty();
             if (resolvedBase != null && !resolvedBase.contains("${")) {
-                targetService = ServiceRegistryService.resolveTargetServiceFromUrl(resolvedBase, null, knownAliases);
+                targetService = ServiceRegistryService.resolveTargetServiceFromUrl(resolvedBase, env, knownAliases);
             }
             if (targetService.isEmpty() && combined != null && combined.contains("://") && !combined.contains("${")) {
-                targetService = ServiceRegistryService.resolveTargetServiceFromUrl(combined, null, knownAliases);
+                targetService = ServiceRegistryService.resolveTargetServiceFromUrl(combined, env, knownAliases);
             }
 
             String path = extractNormalizedPath(combined != null ? combined : urlOrPathExpr);
