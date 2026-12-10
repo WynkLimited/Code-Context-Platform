@@ -21,6 +21,7 @@ import java.util.UUID;
 public class MixedGraphTraversal {
     private static final int MAX_PATHS = 100;
     private static final int MAX_EXPAND = 200;
+    private static final long EXPANSION_BUDGET_NS = java.time.Duration.ofMillis(200).toNanos();
     private final JdbcTemplate jdbc;
 
     public MixedGraphTraversal(JdbcTemplate jdbc) {
@@ -44,6 +45,7 @@ public class MixedGraphTraversal {
         if (hops < 1 || hops > 3) throw new IllegalArgumentException("hops must be between 1 and 3");
         Direction dir = direction == null ? Direction.OUTBOUND : direction;
 
+        long deadline=System.nanoTime()+EXPANSION_BUDGET_NS;
         var seeds = seedSymbols(team, repositoryId, generationId, commit, symbol);
         record Vertex(UUID repository, UUID generation, String symbol) {}
         record Pending(List<Vertex> vertices, List<Edge> edges) {}
@@ -57,7 +59,7 @@ public class MixedGraphTraversal {
         boolean depthBound = false;
         int expansions = 0;
         while (!queue.isEmpty()) {
-            if (++expansions > MAX_EXPAND) {
+            if (++expansions > MAX_EXPAND || System.nanoTime()-deadline>=0) {
                 truncated = true;
                 break;
             }
@@ -95,7 +97,7 @@ public class MixedGraphTraversal {
             }
             if (truncated && paths.size() == MAX_PATHS) break;
         }
-        String completeness = truncated || depthBound ? "PARTIAL" : paths.isEmpty() ? "NO_MATCHES" : "COMPLETE";
+        String completeness = truncated ? "PARTIAL" : paths.isEmpty() ? "NO_MATCHES" : "COMPLETE";
         return new Result(List.copyOf(paths), dir.name(), hops, truncated, depthBound, completeness,
                 "STRUCTURAL_SEMANTIC_CONTRACT_AND_RUNTIME_EDGES");
     }

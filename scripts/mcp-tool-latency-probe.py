@@ -14,6 +14,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 CANONICAL = ["search", "read", "symbol", "neighbors", "semantic_search",
              "history", "contract_diff", "pr_context", "incident_context", "impact"]
@@ -53,10 +54,14 @@ def fixture_args(repo, before=SHA, after=SHA):
 
 
 class Client:
-    def __init__(self, url, key, timeout):
+    def __init__(self, url, key, timeout, bearer=None):
         self.url, self.timeout, self.next_id = url, timeout, 1
         self.headers = {"Accept": "application/json, text/event-stream",
-                        "Content-Type": "application/json", "X-API-Key": key}
+                        "Content-Type": "application/json"}
+        if bearer:
+            self.headers["Authorization"] = f"Bearer {bearer}"
+        else:
+            self.headers["X-API-Key"] = key
         self.opener = urllib.request.build_opener(NoRedirect())
         init, hdrs = self.rpc("initialize", {
             "protocolVersion": "2025-03-26", "capabilities": {},
@@ -165,6 +170,8 @@ def main():
     ap.add_argument("--timeout", type=float, default=20.0)
     ap.add_argument("--concurrency", type=int, default=1, help="parallel workers for concurrent MCP load")
     ap.add_argument("--dry-run", action="store_true", help="print plan only; no network")
+    ap.add_argument("--report", type=Path, help="write exact sample latencies, outcomes and response sizes as JSON")
+    ap.add_argument("--workload", type=Path, help="JSON object mapping tool names to lists of fully scoped argument objects")
     ap.add_argument("--before-commit", default="", help="exact SHA for contract_diff/pr_context before/base")
     ap.add_argument("--after-commit", default="", help="exact SHA for contract_diff/pr_context after/head")
     ap.add_argument("--success-only-p95", action="store_true",
@@ -176,56 +183,72 @@ def main():
         ap.error("need at least one repository and --calls >= 1")
     if a.warm_passes < 0:
         ap.error("--warm-passes must be nonnegative")
-    if a.concurrency < 1:
-        ap.error("--concurrency must be >= 1")
+    if not 1 <= a.concurrency <= 100:
+        ap.error("--concurrency must be between 1 and 100")
+    if not 0 < a.timeout <= 60:
+        ap.error("--timeout must be between 0 and 60 seconds")
+    if a.calls > 10000 or a.warm_passes * a.concurrency > 10000:
+        ap.error("sample or warmup budget exceeded")
 
+    if a.workload is None:
+        cases = {tool: [fixture_args(repo, a.before_commit, a.after_commit)[tool] for repo in repos]
+                 for tool in CANONICAL + LEGACY}
+    else:
+        try:
+            if a.workload.stat().st_size > 1024 * 1024:
+                raise ValueError("workload file exceeds one MiB")
+            cases = json.loads(a.workload.read_text(encoding="utf-8"))
+            if not isinstance(cases, dict) or not cases or any(
+                    not isinstance(args, list) or not args or not all(isinstance(item, dict) for item in args)
+                    for args in cases.values()):
+                raise ValueError("provide nonempty argument-object lists by MCP tool name")
+            if set(cases) - set(CANONICAL + LEGACY) or not set(cases).intersection(CANONICAL):
+                raise ValueError("workload must specify at least one registered canonical tool")
+        except (OSError, ValueError) as failure:
+            ap.error(str(failure))
+    tools = [tool for tool in CANONICAL if tool in cases]
     if a.dry_run:
-        print(f"[dry-run] url={a.url} repos={repos} calls/tool={a.calls} concurrency={a.concurrency}")
-        for t in CANONICAL:
-            print(f"  {t} x{a.calls} args={json.dumps(fixture_args(repos[0], a.before_commit, a.after_commit)[t])}")
-        for t in LEGACY:
-            print(f"  {t} x1 (presence)")
+        print(f"[dry-run] calls/tool={a.calls} concurrency={a.concurrency} warmup/worker/tool={a.warm_passes}")
+        for tool in tools:
+            print(f"  {tool} x{a.calls} ({len(cases[tool])} argument sets)")
         return 0
-    if not a.api_key:
-        ap.error("API key required: set CCP_API_KEY or pass --api-key")
 
+    bearer = os.environ.get("CCP_MCP_BEARER")
+    if not a.api_key and not bearer:
+        ap.error("set CCP_MCP_BEARER or CCP_API_KEY")
+    if a.api_key and bearer:
+        ap.error("select one MCP credential")
     try:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        client = Client(a.url, a.api_key, a.timeout)
-        samples = {t: [] for t in CANONICAL}
-        sizes = {t: [] for t in CANONICAL}
+        from concurrent.futures import ThreadPoolExecutor
+        samples = {tool: [] for tool in tools}
+        sizes = {tool: [] for tool in tools}
         counts = {"ok": 0, "incomplete": 0, "error": 0}
-
-        for tool in CANONICAL:
-            for i in range(a.warm_passes):
-                client.call(tool, fixture_args(repos[i % len(repos)], a.before_commit, a.after_commit)[tool])
-
         work = []
-        for tool in CANONICAL:
-            for i in range(a.calls):
-                work.append((tool, repos[i % len(repos)]))
-        if a.concurrency == 1:
-            for tool, repo in work:
-                ms, status, size = client.call(tool, fixture_args(repo, a.before_commit, a.after_commit)[tool])
-                samples[tool].append((ms, status))
-                sizes[tool].append(size)
-                counts[status] += 1
-        else:
-            def one(tool, repo):
-                # Separate session per worker — MCP session headers are not thread-safe.
-                worker = Client(a.url, a.api_key, a.timeout)
-                return tool, worker.call(tool, fixture_args(repo, a.before_commit, a.after_commit)[tool])
-            with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
-                futures = [pool.submit(one, tool, repo) for tool, repo in work]
-                for fut in as_completed(futures):
-                    tool, (ms, status, size) = fut.result()
-                    samples[tool].append((ms, status))
+        for i in range(a.calls):
+            offset = i % len(tools)
+            work.extend((tool, cases[tool][i % len(cases[tool])]) for tool in tools[offset:] + tools[:offset])
+
+        def execute(batch):
+            worker = Client(a.url, a.api_key, a.timeout, bearer)
+            for tool in dict.fromkeys(tool for tool, _ in batch):
+                for j in range(a.warm_passes):
+                    worker.call(tool, cases[tool][j % len(cases[tool])])
+            return [(tool, worker.call(tool, args)) for tool, args in batch]
+
+        workers = min(a.concurrency, len(work))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for batch in pool.map(execute, (work[i::workers] for i in range(workers))):
+                for tool, (latency, status, size) in batch:
+                    samples[tool].append((latency, status))
                     sizes[tool].append(size)
                     counts[status] += 1
+
         legacy = {}
-        for tool in LEGACY:
-            _, status, _ = client.call(tool, fixture_args(repos[0], a.before_commit, a.after_commit)[tool])
-            legacy[tool] = status
+        if set(LEGACY).intersection(cases):
+            client = Client(a.url, a.api_key, a.timeout, bearer)
+            for tool in LEGACY:
+                if tool in cases:
+                    _, legacy[tool], _ = client.call(tool, cases[tool][0])
     except AuthError as e:
         print(f"FAIL (auth): {e}", file=sys.stderr)
         return 2
@@ -235,7 +258,7 @@ def main():
 
     print(f"{'tool':<18}{'n':>4}{'p50':>9}{'p95':>9}{'p99':>9}{'err':>5}{'inc':>5}{'sz_p95':>9}  (ms / bytes)")
     passed = True
-    for tool in CANONICAL:
+    for tool in tools:
         successful = sorted(ms for ms, status in samples[tool] if status == "ok")
         passed = passed and bool(successful) and pct(successful, 95) < 300
         vals = successful if a.success_only_p95 else sorted(ms for ms, _ in samples[tool])
@@ -245,15 +268,26 @@ def main():
               f"{pct(vals, 99):>9.1f}{st.count('error'):>5}{st.count('incomplete'):>5}"
               f"{pct(sz, 95):>9.0f}")
     total = sum(counts.values())
-    all_ms = sorted(ms for tool in CANONICAL for ms, _ in samples[tool])
+    all_ms = sorted(ms for tool in tools for ms, _ in samples[tool])
     print(f"\noverall: calls={total} concurrency={a.concurrency} "
           f"p50={pct(all_ms, 50):.1f}ms p95={pct(all_ms, 95):.1f}ms p99={pct(all_ms, 99):.1f}ms "
           f"error_rate={counts['error'] / total:.1%} incomplete_rate={counts['incomplete'] / total:.1%}")
-    print(f"Successful p95 < 300ms for each canonical tool: {'PASS' if passed else 'FAIL / insufficient successful samples'}")
+    print(f"Successful p95 < 300ms for each selected canonical tool: {'PASS' if passed else 'FAIL / insufficient successful samples'}")
     print("legacy presence (1 call each; 'error' includes tool-level errors, not only absence):")
     for tool, status in legacy.items():
         print(f"  {tool:<16}{status}")
-    print("Local/disposable probe only; not production-scale certification evidence.")
+    if a.report:
+        report = {
+            "calls": total, "concurrency": a.concurrency, "warmupPerWorkerTool": a.warm_passes,
+            "successfulP95Below300MsForAllSelectedTools": passed,
+            "samples": {
+                tool: [{"latencyMs": latency, "outcome": outcome, "bytes": size}
+                       for (latency, outcome), size in zip(samples[tool], sizes[tool], strict=True)]
+                for tool in tools
+            },
+        }
+        a.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print("Fixture inputs are for local or disposable runs. Representative inputs and environment evidence are required for certification.")
     return 1 if (a.success_only_p95 and not passed) or counts["error"] == total else 0
 
 

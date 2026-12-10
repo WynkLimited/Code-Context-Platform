@@ -113,7 +113,8 @@ public class PlatformMetrics {
         String normalized = outcome.trim().toUpperCase(Locale.ROOT);
         if (OUTCOMES.contains(normalized)) return normalized;
         if (normalized.contains("PARTIAL")) return "PARTIAL";
-        if (normalized.contains("INCOMPLETE") || normalized.contains("NOT_INDEXED") || normalized.contains("UNAVAILABLE"))
+        if (normalized.contains("INCOMPLETE") || normalized.contains("NOT_INDEXED") || normalized.contains("NOT_READY") || normalized.contains("DISABLED")
+                || normalized.contains("UNAVAILABLE") || normalized.contains("STALE"))
             return "UNAVAILABLE";
         if (normalized.contains("FAIL") || normalized.contains("ERROR")) return "FAILED";
         if (normalized.contains("NO_MATCH")) return "NO_MATCHES";

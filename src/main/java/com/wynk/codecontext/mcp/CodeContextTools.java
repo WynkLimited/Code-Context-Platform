@@ -301,8 +301,8 @@ public class CodeContextTools {
         legacy.put("hops",mixed.get("hops"));
         legacy.put("completeness",mixed.get("completeness"));
         String status=rows.isEmpty()&&"NO_MATCHES".equals(String.valueOf(mixed.get("completeness")))
-                ?"NO_MATCHES":"SYMBOLS_READY";
-        String provenance=Boolean.TRUE.equals(mixed.get("truncated"))||Boolean.TRUE.equals(mixed.get("depthBoundReached"))
+                ?"NO_MATCHES":Boolean.TRUE.equals(mixed.get("truncated"))?"PARTIAL":"SYMBOLS_READY";
+        String provenance=Boolean.TRUE.equals(mixed.get("truncated"))
                 ?"GRAPH_AND_SCIP_PARTIAL":"GRAPH_AND_SCIP";
         outcome=status.contains("NO_MATCH")?"NO_MATCHES":(provenance.contains("PARTIAL")?"PARTIAL":"COMPLETE");
         return objectMapper.writeValueAsString(ToolResponses.mergeEnvelope(legacy,repo.key(),revision,

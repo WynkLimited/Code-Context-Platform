@@ -58,6 +58,8 @@ class MixedGraphTraversalPostgresIT {
                 """,UUID.randomUUID(),caller,callee);
             var traffic = graph.traverse("readers",a.id,a.generation,a.sha,"caller",MixedGraphTraversal.Direction.OUTBOUND,1);
             assertEquals(1,traffic.paths().size());
+            assertEquals("COMPLETE",traffic.completeness());
+            assertTrue(traffic.depthBoundReached());
             var route=traffic.paths().getFirst().hops().getFirst();
             assertEquals("RUNTIME_HTTP_ROUTE",route.edgeType());
             assertEquals(b.generation,route.generationId());
