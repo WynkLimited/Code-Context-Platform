@@ -1,5 +1,14 @@
 # Development progress
 
+## Current execution checkpoint, December 7, 2026
+
+Baseline main `e0d2649`. Verified GitHub run 47186125079 concluded success on `f895a5aa22c9cbc22afcf2af89df7fcf50b4f972`. The merge baseline differs from that source in two Markdown files. The hosted fixture closure below is historical. It covered 407 units, 21 PostgreSQL integrations, 13 script tests, SCIP production and logical restore. It does not establish all 33 task acceptance criteria.
+
+**Task reconciliation at entry.** COMPLETE_VERIFIED at whole-task scope: none asserted without all listed acceptance evidence. EXTERNALLY_BLOCKED: T0.1, T4.4, T4.7, T4.10, T5.2, T5.3, T5.4, T5.5. MISSING: T4.2. PARTIAL: T0.2, T0.3, T1.1–T1.6, T2.1–T2.5, T3.1–T3.4, T4.1, T4.3, T4.5, T4.6, T4.8, T4.9, T5.1. Exact outstanding criteria are beside each ID in the existing backlog.
+
+**Checkpoint.** Real PostgreSQL 17 graph regression passed on the working tree. It exercises two contract hops with equal symbol names across repos, reverse traversal, preserved confidence, missing materialized links and denied intermediate access. Runtime and core-only changes are in progress. Next verify migration, telemetry and core-only publication, then operational and release gates. Production decision remains **NO-GO**.
+
+
 ## Hosted CCP-01–25 development closure — December 4, 2026
 
 **Internally executable development: CLOSED on hosted green. Production readiness: NO-GO until staging/real-environment acceptance.**

@@ -1,5 +1,5 @@
-FROM ghcr.io/sourcegraph/zoekt:0.0.0-20261026142308-e8242d26df19 AS zoekt-tools
-FROM maven:3.9.11-eclipse-temurin-21 AS build
+FROM ghcr.io/sourcegraph/zoekt:0.0.0-20261026142308-e8242d26df19@sha256:deb238e0c4ca1e2206c056e60fc95ed6510d2aa64a503ca7b344a38c832dcf50 AS zoekt-tools
+FROM maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d237 AS build
 WORKDIR /build
 COPY pom.xml .
 RUN mvn -B -q -DskipTests dependency:go-offline
@@ -9,7 +9,7 @@ RUN curl -fL --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.
 COPY src ./src
 RUN mvn -B -DskipTests package
 
-FROM eclipse-temurin:21-jdk-noble
+FROM eclipse-temurin:21-jdk-noble@sha256:dc333cdac241f073941f043792f2a2f9b790bfe7cd98ef2843c08880986708de
 RUN apt-get update && apt-get install -y --no-install-recommends git python3 python3-venv ca-certificates gosu \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/graphify && /opt/graphify/bin/pip install --no-cache-dir 'graphifyy[ollama]==0.9.118' \

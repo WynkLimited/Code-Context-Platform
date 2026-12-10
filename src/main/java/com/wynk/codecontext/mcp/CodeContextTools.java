@@ -61,17 +61,17 @@ public class CodeContextTools {
     @org.springframework.beans.factory.annotation.Value("${code-context.schema-registry-authorization:}")
     private String schemaRegistryAuthorization;
     private final PlatformMetrics metrics;
-    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher){
+    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,@org.jspecify.annotations.Nullable EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher){
         this(s,r,j,e,g,p,contractIndexes,compatibility,impactResolver,objectMapper,contractRefresher,new PlatformMetrics(new SimpleMeterRegistry()));
     }
-    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics){
+    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,@org.jspecify.annotations.Nullable EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics){
         this(s,r,j,e,g,p,contractIndexes,compatibility,impactResolver,objectMapper,contractRefresher,metrics,
                 j==null?null:new SymbolQueries(j),j==null?null:new GraphQueries(j),
                 j==null||e==null||p==null||objectMapper==null?null:new SearchQueries(s,r,j,e,p,objectMapper),
                 new ApprovedMetadataPolicy());
     }
     @Autowired
-    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches,
+    public CodeContextTools(ZoektSearchService s,RepositoryStore r,JdbcTemplate j,@org.jspecify.annotations.Nullable EmbeddingModel e,GitRepositoryManager g,CodeContextProperties p,PostgresContractIndexStore contractIndexes,ContractCompatibilityEngine compatibility,CrossRepoImpactResolver impactResolver,JsonMapper objectMapper,ConsumerContractIndexRefresher contractRefresher,PlatformMetrics metrics,SymbolQueries symbols,GraphQueries graph,SearchQueries searches,
             @org.springframework.beans.factory.annotation.Autowired(required=false) ApprovedMetadataPolicy metadataPolicy){
         search=s;repos=r;jdbc=j;embeddings=e;git=g;props=p;this.contractIndexes=contractIndexes;this.compatibility=compatibility;this.impactResolver=impactResolver;this.objectMapper=objectMapper;this.contractRefresher=contractRefresher;this.metrics=metrics;this.symbols=symbols;this.graph=graph;this.searches=searches;
         this.mixedGraph=j==null?null:new MixedGraphTraversal(j);
@@ -325,6 +325,8 @@ public class CodeContextTools {
         if(commit!=null&&scoped==null)throw new IllegalArgumentException("repository is required with an exact commit");
         if(query==null||query.isBlank()||query.length()>1024)
             throw new IllegalArgumentException("semantic search query must contain at most 1024 characters");
+        if(embeddings==null) return objectMapper.writeValueAsString(
+                ToolResponses.unavailable(scoped==null?null:scoped.key(),"EMBEDDINGS_DISABLED"));
         var revision=commit==null?null:repos.resolveGeneration(team(),scoped.id(),commit,RepositoryStore.Capability.EMBEDDINGS).orElse(null);
         if(commit!=null&&revision==null) {
             boolean indexed=repos.resolveGeneration(team(),scoped.id(),commit,RepositoryStore.Capability.TEXT).isPresent();
@@ -743,7 +745,7 @@ public class CodeContextTools {
                 deployment.put("resolvedRevision",java.util.Map.of("commit",deployedCommit,"generation",generation.toString()));
         }
         var observations=jdbc.queryForList("""
-            SELECT o.id,o.kind,o.destination,o.window_start,o.window_end,o.event_count,o.evidence_key,
+            SELECT o.id,o.kind,o.destination,o.http_method,o.window_start,o.window_end,o.event_count,o.evidence_key,
                    o.event_count/EXTRACT(EPOCH FROM (o.window_end-o.window_start)) AS events_per_second,
                    s.service AS source_service,t.service AS destination_service,
                    sr.owner||'/'||sr.name AS source_repository,tr.owner||'/'||tr.name AS destination_repository,
@@ -759,13 +761,23 @@ public class CodeContextTools {
             LEFT JOIN LATERAL (
                 SELECT jsonb_agg(to_jsonb(route) ORDER BY route.canonical_key,route.file_path,route.line,route.id)::text AS matches
                 FROM (
-                    SELECT c.id,c.canonical_key,c.file_path,c.line FROM contracts c
+                    SELECT c.id,c.canonical_key,c.file_path,c.line,
+                      (o.event_count>0 AND o.http_method IS NOT NULL
+                       AND c.canonical_key='rest:'||lower(t.service)||':'||o.http_method||':'||o.destination
+                       AND EXISTS (
+                         SELECT 1 FROM contracts caller JOIN index_generations sg ON sg.id=caller.generation_id
+                         WHERE sg.repository_id=s.repository_id AND sg.repository_revision=s.repository_revision
+                           AND sg.commit_sha=s.commit_sha AND (sg.published OR sg.snapshot_ready)
+                           AND caller.contract_type='REST' AND caller.role='IMPORT' AND caller.canonical_key=c.canonical_key
+                       )) AS corroborated
+                    FROM contracts c
                     WHERE c.generation_id=(
                         SELECT g.id FROM index_generations g WHERE g.repository_id=t.repository_id
                           AND g.repository_revision=t.repository_revision AND g.commit_sha=t.commit_sha
                           AND (g.published OR g.snapshot_ready) ORDER BY g.generation DESC LIMIT 1)
                       AND o.kind='HTTP_ROUTE' AND c.contract_type='REST' AND c.role='EXPORT'
                       -- Match path for both rest:<service>:<METHOD>:<path> and legacy rest:<METHOD>:<path>.
+                      AND (o.http_method IS NULL OR c.canonical_key LIKE '%:'||o.http_method||':%')
                       AND right(c.canonical_key, length(o.destination)) = o.destination
                       AND substr(c.canonical_key, length(c.canonical_key) - length(o.destination), 1) = ':'
                     ORDER BY c.canonical_key,c.file_path,c.line,c.id LIMIT 6
@@ -790,12 +802,32 @@ public class CodeContextTools {
             boolean http="HTTP_ROUTE".equals(String.valueOf(observation.get("kind")));
             boolean hasStatic=!routes.isEmpty();
             observation.put("edgeReconciliation",
-                    hasStatic&&http?"CONFIRMED_STATIC_AND_OBSERVED"
-                            :hasStatic?"STATIC_CANDIDATES_WITH_SERVICE_OBSERVATION"
+                    routes.stream().anyMatch(route->route.path("corroborated").asBoolean(false))?"CONFIRMED_STATIC_AND_OBSERVED"
+                            :hasStatic?"STATIC_ROUTE_CANDIDATES"
                             :http?"OBSERVED_ONLY"
                             :"OBSERVED_SERVICE_LEVEL");
         }
         result.put("runtimeObservations",observationPage);
+        result.put("upstream",observationPage.stream().filter(row -> repo.key().equals(row.get("destination_repository"))
+                && service.equals(row.get("destination_service"))).toList());
+        result.put("downstream",observationPage.stream().filter(row -> repo.key().equals(row.get("source_repository"))
+                && service.equals(row.get("source_service"))).toList());
+        var active=results.stream().filter(row->Boolean.TRUE.equals(row.get("active_at_cutoff"))).toList();
+        // Rolling deployments can have several active revisions. Select a baseline independently for each.
+        for(var current:active) {
+            var knownGood=jdbc.queryForList("""
+                SELECT d.id,d.commit_sha AS commit,h.id AS event,h.observed_at,h.evidence_key
+                FROM deployments d JOIN repositories r ON r.id=d.repository_id AND r.enabled AND r.configuration_revision=d.repository_revision
+                JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+                JOIN LATERAL (SELECT id,outcome,observed_at,evidence_key FROM deployment_health_events
+                    WHERE deployment_id=d.id AND observed_at<=? AND recorded_at<=?
+                    ORDER BY observed_at DESC LIMIT 1) h ON h.outcome='GOOD'
+                WHERE d.repository_id=? AND d.service=? AND d.environment=? AND d.commit_sha<>?
+                  AND d.started_at<? AND d.recorded_at<=?
+                ORDER BY d.started_at DESC,h.observed_at DESC,d.id LIMIT 1
+                """,team(),to,to,repo.id(),service,environment,current.get("commit"),current.get("started_at"),to);
+            current.put("lastKnownGood",knownGood.isEmpty()?java.util.Map.of("status","UNAVAILABLE"):knownGood.getFirst());
+        }
         result.put("runtimeCoverage",observations.isEmpty()?"NO_AUTHORIZED_OBSERVATIONS_IN_WINDOW":"OBSERVED_SERVICE_LEVEL");
         result.put("truncated",deployments.size()>50||observations.size()>100);
         result.put("coverage",results.isEmpty()?"INCOMPLETE":"RUNTIME_EVIDENCE");

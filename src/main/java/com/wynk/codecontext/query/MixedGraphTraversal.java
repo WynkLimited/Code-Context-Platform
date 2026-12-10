@@ -5,7 +5,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -29,7 +30,7 @@ public class MixedGraphTraversal {
     public enum Direction { OUTBOUND, INBOUND, BOTH }
 
     public record Edge(String fromSymbol, String toSymbol, String edgeType, String evidence, double confidence,
-                       String repository, String commit, UUID generationId, String filePath, Integer line) {}
+                       String repository, String commit, UUID generationId, String filePath, Integer line, UUID repositoryId) {}
 
     public record Path(List<Edge> hops, List<String> symbols) {}
 
@@ -43,119 +44,102 @@ public class MixedGraphTraversal {
         if (hops < 1 || hops > 3) throw new IllegalArgumentException("hops must be between 1 and 3");
         Direction dir = direction == null ? Direction.OUTBOUND : direction;
 
-        var seeds = seedSymbols(generationId, symbol);
-        if (seeds.isEmpty()) {
-            return new Result(List.of(), dir.name(), hops, false, false, "NO_MATCHES", "MIXED_GRAPH");
+        var seeds = seedSymbols(team, repositoryId, generationId, commit, symbol);
+        record Vertex(UUID repository, UUID generation, String symbol) {}
+        record Pending(List<Vertex> vertices, List<Edge> edges) {}
+        var queue = new ArrayDeque<Pending>();
+        boolean truncated = seeds.size() > MAX_PATHS;
+        for (String seed : seeds.stream().limit(MAX_PATHS).toList()) {
+            queue.add(new Pending(List.of(new Vertex(repositoryId, generationId, seed)), List.of()));
         }
 
-        record Pending(String symbol, List<Edge> edges, List<String> symbols) {}
-        var queue = new ArrayDeque<Pending>();
-        for (String seed : seeds) queue.add(new Pending(seed, List.of(), List.of(seed)));
-
         var paths = new ArrayList<Path>();
-        var seen = new HashSet<String>();
-        boolean truncated = false;
         boolean depthBound = false;
         int expansions = 0;
-
         while (!queue.isEmpty()) {
-            if (paths.size() >= MAX_PATHS || expansions >= MAX_EXPAND) {
+            if (++expansions > MAX_EXPAND) {
                 truncated = true;
                 break;
             }
             var pending = queue.removeFirst();
-            if (pending.edges.size() >= hops) {
-                depthBound = true;
-                continue;
+            var current = pending.vertices().getLast();
+            var adjacent = new LinkedHashSet<Edge>();
+            if (dir != Direction.INBOUND) {
+                adjacent.addAll(outboundEdges(team, current.repository(), current.generation(), current.symbol()));
             }
-            expansions++;
-            List<Edge> next = new ArrayList<>();
-            if (dir == Direction.OUTBOUND || dir == Direction.BOTH) {
-                next.addAll(outboundEdges(team, repositoryId, generationId, pending.symbol));
+            if (dir != Direction.OUTBOUND) {
+                adjacent.addAll(inboundEdges(team, current.repository(), current.generation(), current.symbol()));
             }
-            if (dir == Direction.INBOUND || dir == Direction.BOTH) {
-                next.addAll(inboundEdges(team, repositoryId, generationId, pending.symbol));
-            }
-            next.sort((a, b) -> {
-                int c = nullSafe(a.edgeType).compareTo(nullSafe(b.edgeType));
-                if (c != 0) return c;
-                c = nullSafe(a.toSymbol).compareTo(nullSafe(b.toSymbol));
-                if (c != 0) return c;
-                c = nullSafe(a.fromSymbol).compareTo(nullSafe(b.fromSymbol));
-                if (c != 0) return c;
-                c = nullSafe(a.repository).compareTo(nullSafe(b.repository));
-                if (c != 0) return c;
-                return nullSafe(a.filePath).compareTo(nullSafe(b.filePath));
-            });
-            for (Edge edge : next) {
-                String stepTo = switch (dir) {
-                    case OUTBOUND -> edge.toSymbol();
-                    case INBOUND -> edge.fromSymbol();
-                    case BOTH -> pending.symbol.equals(edge.fromSymbol()) ? edge.toSymbol() : edge.fromSymbol();
-                };
-                if (stepTo == null || stepTo.isBlank()) continue;
-                if (pending.symbols.contains(stepTo)) continue;
-                String key = String.join("|", pending.symbols) + "|" + edge.edgeType() + "|" + stepTo + "|" + edge.repository();
-                if (!seen.add(key)) continue;
-                var hopList = new ArrayList<>(pending.edges);
-                hopList.add(edge);
-                var symbols = new ArrayList<>(pending.symbols);
-                symbols.add(stepTo);
-                if (paths.size() >= MAX_PATHS) {
+            var ordered = adjacent.stream().sorted(Comparator.comparing(Edge::edgeType)
+                    .thenComparing(Edge::toSymbol).thenComparing(Edge::fromSymbol)
+                    .thenComparing(Edge::repository).thenComparing(Edge::generationId)
+                    .thenComparing(Edge::filePath).thenComparing(Edge::line, Comparator.nullsLast(Integer::compareTo))
+                    .thenComparing(Edge::evidence).thenComparingDouble(Edge::confidence)).toList();
+            for (Edge edge : ordered) {
+                String other = dir == Direction.INBOUND || (dir == Direction.BOTH
+                        && !current.symbol().equals(edge.fromSymbol())) ? edge.fromSymbol() : edge.toSymbol();
+                if (other.isBlank()) continue;
+                var next = new Vertex(edge.repositoryId(), edge.generationId(), other);
+                if (pending.vertices().contains(next)) continue;
+                if (paths.size() == MAX_PATHS) {
                     truncated = true;
                     break;
                 }
-                paths.add(new Path(List.copyOf(hopList), List.copyOf(symbols)));
-                queue.addLast(new Pending(stepTo, List.copyOf(hopList), List.copyOf(symbols)));
+                var vertices = new ArrayList<>(pending.vertices());
+                vertices.add(next);
+                var chain = new ArrayList<>(pending.edges());
+                chain.add(edge);
+                paths.add(new Path(List.copyOf(chain), vertices.stream().map(Vertex::symbol).toList()));
+                if (chain.size() < hops) queue.addLast(new Pending(vertices, chain));
+                else depthBound = true;
             }
+            if (truncated && paths.size() == MAX_PATHS) break;
         }
-
-        String completeness = paths.isEmpty() ? "NO_MATCHES"
-                : truncated || depthBound ? "PARTIAL"
-                : "COMPLETE";
+        String completeness = truncated || depthBound ? "PARTIAL" : paths.isEmpty() ? "NO_MATCHES" : "COMPLETE";
         return new Result(List.copyOf(paths), dir.name(), hops, truncated, depthBound, completeness,
-                "STRUCTURAL_SEMANTIC_AND_CONTRACT_EDGES");
+                "STRUCTURAL_SEMANTIC_CONTRACT_AND_RUNTIME_EDGES");
     }
 
-    private List<String> seedSymbols(UUID generationId, String symbol) {
+    private List<String> seedSymbols(String team, UUID repository, UUID generation, String commit, String symbol) {
         String like = "%" + symbol + "%";
-        var found = new LinkedHashMap<String, Boolean>();
-        for (String sym : jdbc.queryForList("""
-                SELECT DISTINCT coalesce(nullif(qualified_name,''), symbol) AS sym
-                FROM code_nodes WHERE generation_id=? AND (symbol ILIKE ? OR coalesce(qualified_name,'') ILIKE ?)
-                ORDER BY 1 LIMIT 50
-                """, String.class, generationId, like, like)) {
-            found.putIfAbsent(sym, Boolean.TRUE);
-        }
-        for (String sym : jdbc.queryForList("""
-                SELECT DISTINCT symbol_key FROM semantic_symbols
-                WHERE generation_id=? AND symbol_key ILIKE ?
-                ORDER BY 1 LIMIT 50
-                """, String.class, generationId, like)) {
-            found.putIfAbsent(sym, Boolean.TRUE);
-        }
-        return List.copyOf(found.keySet());
+        return jdbc.queryForList("""
+                WITH allowed AS (
+                  SELECT g.id FROM index_generations g
+                  JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
+                  JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+                  WHERE r.id=? AND g.id=? AND g.commit_sha=?
+                ), seeds AS (
+                  SELECT coalesce(nullif(qualified_name,''),symbol) AS sym FROM code_nodes JOIN allowed ON allowed.id=generation_id
+                  WHERE symbol ILIKE ? OR qualified_name ILIKE ?
+                  UNION
+                  SELECT symbol_key FROM semantic_symbols JOIN allowed ON allowed.id=generation_id WHERE symbol_key ILIKE ?
+                  UNION
+                  SELECT coalesce(nullif(symbol,''),canonical_key) FROM contracts JOIN allowed ON allowed.id=generation_id
+                  WHERE symbol=? OR canonical_key=?
+                )
+                SELECT sym FROM seeds ORDER BY (sym=?) DESC,sym LIMIT ?
+                """, String.class, team, repository, generation, commit, like, like, like, symbol, symbol, symbol, MAX_PATHS + 1);
     }
 
     private List<Edge> outboundEdges(String team, UUID repositoryId, UUID generationId, String from) {
         var edges = new ArrayList<Edge>();
         edges.addAll(jdbc.query("""
-                SELECT source.symbol, coalesce(target.symbol,''), e.edge_type, coalesce(e.evidence,''), e.confidence,
-                       r.owner||'/'||r.name, g.commit_sha, g.id, source.file_path, source.start_line
+                SELECT coalesce(nullif(source.qualified_name,''),source.symbol), coalesce(nullif(target.qualified_name,''),target.symbol,''), e.edge_type, coalesce(e.evidence,''), e.confidence,
+                       r.owner||'/'||r.name, g.commit_sha, g.id, source.file_path, source.start_line,r.id
                 FROM code_edges e
                 JOIN code_nodes source ON source.id=e.source_node
                 LEFT JOIN code_nodes target ON target.id=e.target_node
                 JOIN index_generations g ON g.id=e.generation_id
                 JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-                WHERE g.id=? AND g.repository_id=? AND (source.symbol=? OR coalesce(source.qualified_name,'')=?)
+                WHERE g.id=? AND g.repository_id=? AND coalesce(nullif(source.qualified_name,''),source.symbol)=?
                 ORDER BY e.edge_type, coalesce(target.symbol,''), source.file_path, source.start_line
-                LIMIT 50
-                """, (rs, n) -> edge(rs), team, generationId, repositoryId, from, from));
+                LIMIT 101
+                """, (rs, n) -> edge(rs), team, generationId, repositoryId, from));
         edges.addAll(jdbc.query("""
                 SELECT caller.symbol_key, coalesce(target.symbol_key,''), 'SEMANTIC_'||edge.resolution_status,
                        edge.evidence, edge.confidence, r.owner||'/'||r.name, g.commit_sha, g.id,
-                       site.file_path, site.start_line
+                       site.file_path, site.start_line,r.id
                 FROM semantic_call_edges edge
                 JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id
                 LEFT JOIN semantic_symbols target ON target.id=edge.target_symbol_id
@@ -165,31 +149,32 @@ public class MixedGraphTraversal {
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
                 WHERE g.id=? AND g.repository_id=? AND caller.symbol_key=?
                 ORDER BY 3, coalesce(target.symbol_key,''), site.file_path, site.start_line
-                LIMIT 50
+                LIMIT 101
                 """, (rs, n) -> edge(rs), team, generationId, repositoryId, from));
         edges.addAll(contractOutbound(team, repositoryId, generationId, from));
+        edges.addAll(serviceEdges(team, repositoryId, generationId, from, true));
         return edges;
     }
 
     private List<Edge> inboundEdges(String team, UUID repositoryId, UUID generationId, String to) {
         var edges = new ArrayList<Edge>();
         edges.addAll(jdbc.query("""
-                SELECT source.symbol, coalesce(target.symbol,''), e.edge_type, coalesce(e.evidence,''), e.confidence,
-                       r.owner||'/'||r.name, g.commit_sha, g.id, source.file_path, source.start_line
+                SELECT coalesce(nullif(source.qualified_name,''),source.symbol), coalesce(nullif(target.qualified_name,''),target.symbol,''), e.edge_type, coalesce(e.evidence,''), e.confidence,
+                       r.owner||'/'||r.name, g.commit_sha, g.id, source.file_path, source.start_line,r.id
                 FROM code_edges e
                 JOIN code_nodes source ON source.id=e.source_node
                 JOIN code_nodes target ON target.id=e.target_node
                 JOIN index_generations g ON g.id=e.generation_id
                 JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
-                WHERE g.id=? AND g.repository_id=? AND (target.symbol=? OR coalesce(target.qualified_name,'')=?)
+                WHERE g.id=? AND g.repository_id=? AND coalesce(nullif(target.qualified_name,''),target.symbol)=?
                 ORDER BY e.edge_type, source.symbol, source.file_path, source.start_line
-                LIMIT 50
-                """, (rs, n) -> edge(rs), team, generationId, repositoryId, to, to));
+                LIMIT 101
+                """, (rs, n) -> edge(rs), team, generationId, repositoryId, to));
         edges.addAll(jdbc.query("""
                 SELECT caller.symbol_key, coalesce(target.symbol_key,''), 'SEMANTIC_'||edge.resolution_status,
                        edge.evidence, edge.confidence, r.owner||'/'||r.name, g.commit_sha, g.id,
-                       site.file_path, site.start_line
+                       site.file_path, site.start_line,r.id
                 FROM semantic_call_edges edge
                 JOIN semantic_symbols caller ON caller.id=edge.caller_symbol_id
                 JOIN semantic_symbols target ON target.id=edge.target_symbol_id
@@ -199,62 +184,78 @@ public class MixedGraphTraversal {
                 JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
                 WHERE g.id=? AND g.repository_id=? AND target.symbol_key=?
                 ORDER BY 3, caller.symbol_key, site.file_path, site.start_line
-                LIMIT 50
+                LIMIT 101
                 """, (rs, n) -> edge(rs), team, generationId, repositoryId, to));
         edges.addAll(contractInbound(team, repositoryId, generationId, to));
+        edges.addAll(serviceEdges(team, repositoryId, generationId, to, false));
         return edges;
     }
 
     private List<Edge> contractOutbound(String team, UUID repositoryId, UUID generationId, String from) {
-        String like = "%" + from + "%";
-        return jdbc.query("""
-                SELECT DISTINCT coalesce(nullif(p.symbol,''), p.canonical_key),
-                       coalesce(nullif(c.symbol,''), c.canonical_key),
-                       'CONTRACT_'||c.contract_type||'_EXPORT_TO_IMPORT',
-                       coalesce(c.evidence,'CONTRACT_MATCH'), c.confidence,
-                       cr.owner||'/'||cr.name, cg.commit_sha, cg.id, c.file_path, c.line
-                FROM contracts p
-                JOIN index_generations pg ON pg.id=p.generation_id AND pg.id=? AND pg.repository_id=?
-                JOIN contracts c ON c.role='IMPORT' AND c.contract_type=p.contract_type AND c.canonical_key=p.canonical_key
-                JOIN index_generations cg ON cg.id=c.generation_id AND (cg.published OR cg.snapshot_ready)
-                JOIN repositories cr ON cr.id=cg.repository_id AND cr.enabled AND cr.configuration_revision=cg.repository_revision
-                JOIN team_repository_access a ON a.repository_id=cr.id AND a.team=?
-                WHERE p.role='EXPORT' AND p.contract_type IN ('REST','KAFKA','MAVEN')
-                  AND (coalesce(p.symbol,'') ILIKE ? OR p.canonical_key ILIKE ? OR p.file_path ILIKE ?)
-                ORDER BY 3, 2, 6, 9, 10
-                LIMIT 50
-                """, (rs, n) -> edge(rs), generationId, repositoryId, team, like, like, like);
+        return contractEdges(team, repositoryId, generationId, from, true);
     }
 
     private List<Edge> contractInbound(String team, UUID repositoryId, UUID generationId, String to) {
-        String like = "%" + to + "%";
-        return jdbc.query("""
-                SELECT DISTINCT coalesce(nullif(c.symbol,''), c.canonical_key),
-                       coalesce(nullif(p.symbol,''), p.canonical_key),
-                       'CONTRACT_'||p.contract_type||'_IMPORT_FROM_EXPORT',
-                       coalesce(p.evidence,'CONTRACT_MATCH'), p.confidence,
-                       pr.owner||'/'||pr.name, pg.commit_sha, pg.id, p.file_path, p.line
+        return contractEdges(team, repositoryId, generationId, to, false);
+    }
+
+    private List<Edge> contractEdges(String team, UUID repositoryId, UUID generationId, String symbol, boolean outbound) {
+        String local = outbound ? "provider_contract" : "consumer_contract";
+        String peer = outbound ? "consumer_contract" : "provider_contract";
+        String from = outbound ? "c" : "p";
+        String to = outbound ? "p" : "c";
+        String sql = """
+                SELECT coalesce(nullif(%1$s.symbol,''),%1$s.canonical_key),coalesce(nullif(%2$s.symbol,''),%2$s.canonical_key),
+                       'CONTRACT_'||c.contract_type||?, link.evidence::text,link.confidence,
+                       pr.owner||'/'||pr.name,pg.commit_sha,pg.id,p.file_path,p.line,pr.id
                 FROM contracts c
-                JOIN index_generations cg ON cg.id=c.generation_id AND cg.id=? AND cg.repository_id=?
-                JOIN contracts p ON p.role='EXPORT' AND p.contract_type=c.contract_type AND p.canonical_key=c.canonical_key
-                JOIN index_generations pg ON pg.id=p.generation_id AND (pg.published OR pg.snapshot_ready)
+                JOIN index_generations g ON g.id=c.generation_id
+                JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
+                JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
+                JOIN contract_links link ON link.%3$s=c.id
+                JOIN contracts p ON p.id=link.%4$s
+                JOIN index_generations pg ON pg.id=p.generation_id AND pg.published
                 JOIN repositories pr ON pr.id=pg.repository_id AND pr.enabled AND pr.configuration_revision=pg.repository_revision
-                JOIN team_repository_access a ON a.repository_id=pr.id AND a.team=?
-                WHERE c.role='IMPORT' AND c.contract_type IN ('REST','KAFKA','MAVEN')
-                  AND (coalesce(c.symbol,'') ILIKE ? OR c.canonical_key ILIKE ? OR c.file_path ILIKE ?)
-                ORDER BY 3, 2, 6, 9, 10
+                JOIN team_repository_access pa ON pa.repository_id=pr.id AND pa.team=a.team
+                WHERE g.id=? AND r.id=? AND c.contract_type IN ('REST','KAFKA','MAVEN')
+                  AND coalesce(nullif(c.symbol,''),c.canonical_key)=?
+                ORDER BY 3,2,1,6,8,9,10,c.id,p.id LIMIT 101
+                """.formatted(from,to,local,peer);
+        return jdbc.query(sql, (rs,n) -> edge(rs), outbound ? "_EXPORT_TO_IMPORT" : "_IMPORT_FROM_EXPORT",
+                team,generationId,repositoryId,symbol);
+    }
+
+    private List<Edge> serviceEdges(String team, UUID repositoryId, UUID generationId, String symbol, boolean outbound) {
+        String matchRepo = outbound ? "e.callee_repository_id" : "e.caller_repository_id";
+        String peerRepo = outbound ? "e.caller_repository_id" : "e.callee_repository_id";
+        String fromCol = outbound ? "coalesce(nullif(e.caller_symbol,''), e.caller_service)" : "e.http_method || ' ' || e.route_template";
+        String toCol = outbound ? "e.http_method || ' ' || e.route_template" : "coalesce(nullif(e.caller_symbol,''), e.caller_service)";
+        String fileCol = outbound ? "coalesce(e.caller_file,'')" : "coalesce(e.callee_file,'')";
+        String lineCol = outbound ? "e.caller_line" : "e.callee_line";
+        String sql = """
+                SELECT %s, %s, 'RUNTIME_HTTP_' || e.state,
+                       coalesce(e.static_provenance, 'OBSERVED') || ':' || e.environment,
+                       e.confidence, pr.owner || '/' || pr.name, pg.commit_sha, pg.id,
+                       %s, %s, pr.id
+                FROM service_edges e
+                JOIN repositories mr ON mr.id = %s AND mr.enabled
+                JOIN team_repository_access ma ON ma.repository_id = mr.id AND ma.team = ?
+                JOIN repositories pr ON pr.id = %s AND pr.enabled
+                JOIN team_repository_access pa ON pa.repository_id = pr.id AND pa.team = ma.team
+                JOIN index_generations pg ON pg.repository_id = pr.id AND pg.published
+                WHERE mr.id = ?
+                  AND (e.route_template = ? OR e.http_method || ' ' || e.route_template = ?
+                       OR coalesce(e.caller_symbol,'') = ? OR e.caller_service = ? OR e.callee_service = ?)
+                ORDER BY e.state, e.confidence DESC, pr.owner, pr.name, e.id
                 LIMIT 50
-                """, (rs, n) -> edge(rs), generationId, repositoryId, team, like, like, like);
+                """.formatted(fromCol, toCol, fileCol, lineCol, matchRepo, peerRepo);
+        return jdbc.query(sql, (rs, n) -> edge(rs), team, repositoryId, symbol, symbol, symbol, symbol, symbol);
     }
 
     private static Edge edge(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Edge(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getDouble(5),
                 rs.getString(6), rs.getString(7), rs.getObject(8, UUID.class), rs.getString(9),
-                rs.getObject(10) == null ? null : rs.getInt(10));
-    }
-
-    private static String nullSafe(String value) {
-        return value == null ? "" : value;
+                rs.getObject(10) == null ? null : rs.getInt(10), rs.getObject(11, UUID.class));
     }
 
     public static Direction parseDirection(String raw) {

@@ -34,6 +34,7 @@ public class ApprovedMetadataPolicy {
         this(false, "", "", "", "", null);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ApprovedMetadataPolicy(
             @Value("${code-context.provider-metadata.enabled:false}") boolean enabled,
             @Value("${code-context.provider-metadata.approved-pull-fields:}") String pullFields,

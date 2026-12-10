@@ -32,9 +32,10 @@ public class DeploymentController {
     }
 
     public record Release(String service,String environment,String commit,String artifactDigest,Instant startedAt) {}
+    public record Health(String outcome,Instant observedAt,String evidenceKey) {}
     public record End(Instant endedAt) {}
     public record Observation(UUID sourceDeployment,UUID destinationDeployment,String kind,String destination,
-                              Instant windowStart,Instant windowEnd,long eventCount,String evidenceKey) {}
+                              Instant windowStart,Instant windowEnd,long eventCount,String evidenceKey,String httpMethod) {}
 
     @PutMapping("/deployments/{id}")
     public Map<String,Object> record(@PathVariable String owner,@PathVariable String name,@PathVariable UUID id,
@@ -60,7 +61,35 @@ public class DeploymentController {
                   AND service=? AND environment=? AND commit_sha=? AND artifact_digest=? AND started_at=?)
                 """,Boolean.class,id,repository,repo.get("configuration_revision"),release.service,release.environment,commit,
                 release.artifactDigest,Timestamp.from(release.startedAt)))) throw conflict();
+            new ServiceRegistryService(jdbc).registerDeploymentService(
+                    repository, String.valueOf(repo.get("team")), release.service, release.environment);
             return Map.of("id",id,"commit",commit);
+        });
+    }
+
+    @PutMapping("/deployments/{id}/health/{event}")
+    public Map<String,Object> health(@PathVariable String owner,@PathVariable String name,@PathVariable UUID id,
+                                     @PathVariable UUID event,@RequestBody Health health,Authentication auth) {
+        requireAdmin(auth);
+        if (!("GOOD".equals(health.outcome) || "FAILED".equals(health.outcome))
+                || !validTime(health.observedAt) || !token(health.evidenceKey)) throw badRequest();
+        return transactions.execute(status -> {
+            var repo=authorizedRepository(owner,name,auth);
+            var observed=Timestamp.from(health.observedAt);
+            var releases=jdbc.queryForList("""
+                SELECT id FROM deployments WHERE id=? AND repository_id=? AND repository_revision=?
+                  AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) FOR SHARE
+                """,id,repo.get("id"),repo.get("configuration_revision"),observed,observed);
+            if(releases.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"deployment evidence unavailable");
+            int inserted=jdbc.update("""
+                INSERT INTO deployment_health_events(id,deployment_id,outcome,observed_at,evidence_key)
+                VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
+                """,event,id,health.outcome,observed,health.evidenceKey);
+            if(inserted==0 && !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM deployment_health_events
+                  WHERE id=? AND deployment_id=? AND outcome=? AND observed_at=? AND evidence_key=?)
+                """,Boolean.class,event,id,health.outcome,observed,health.evidenceKey))) throw conflict();
+            return Map.of("deployment",id,"event",event,"outcome",health.outcome);
         });
     }
 
@@ -107,14 +136,14 @@ public class DeploymentController {
             if(!repo.get("id").equals(source.get("repository_id"))||!source.get("environment").equals(destination.get("environment")))
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND,"deployment evidence unavailable");
             Object[] args={id,observation.sourceDeployment,observation.destinationDeployment,observation.kind,observation.destination,
-                    Timestamp.from(observation.windowStart),Timestamp.from(observation.windowEnd),observation.eventCount,observation.evidenceKey};
+                    Timestamp.from(observation.windowStart),Timestamp.from(observation.windowEnd),observation.eventCount,observation.evidenceKey,observation.httpMethod};
             int changed=jdbc.update("""
-                INSERT INTO runtime_observations(id,source_deployment,destination_deployment,kind,destination,window_start,window_end,event_count,evidence_key)
-                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                INSERT INTO runtime_observations(id,source_deployment,destination_deployment,kind,destination,window_start,window_end,event_count,evidence_key,http_method)
+                VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                 """,args);
             if(changed==0&&!Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE id=? AND source_deployment=? AND destination_deployment=?
-                   AND kind=? AND destination=? AND window_start=? AND window_end=? AND event_count=? AND evidence_key=?)
+                   AND kind=? AND destination=? AND window_start=? AND window_end=? AND event_count=? AND evidence_key=? AND http_method IS NOT DISTINCT FROM ?)
                 """,Boolean.class,args)))throw conflict();
             return Map.of("id",id,"evidenceType","RUNTIME_OBSERVED");
         });
@@ -134,6 +163,7 @@ public class DeploymentController {
     }
 
     private static boolean validDestination(Observation o) {
+        if(o.httpMethod!=null && (!"HTTP_ROUTE".equals(o.kind) || !o.httpMethod.matches("GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")))return false;
         if(o.kind==null||o.destination==null||o.destination.length()>255)return false;
         return switch(o.kind) {
             case "SERVICE" -> o.destination.isEmpty();

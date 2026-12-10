@@ -1,0 +1,76 @@
+package com.wynk.codecontext.query;
+
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MixedGraphTraversalPostgresIT {
+    @Test void followsOnlyBoundAuthorizedLinksAcrossGenerationsInBothDirections() {
+        var url = System.getenv().getOrDefault("DATABASE_URL", "jdbc:postgresql://localhost:5432/code_context_test");
+        var user = System.getenv().getOrDefault("DATABASE_USER", "code_context");
+        var pass = System.getenv().getOrDefault("DATABASE_PASSWORD", "integration_test_password");
+        var admin = new JdbcTemplate(new DriverManagerDataSource(url, user, pass));
+        assertTrue(admin.queryForObject("SELECT current_database()", String.class).endsWith("_test"));
+        for (String extension : List.of("vector", "pgcrypto", "pg_trgm"))
+            admin.execute("CREATE EXTENSION IF NOT EXISTS " + extension + " WITH SCHEMA public");
+        var schema = "mixed_" + UUID.randomUUID().toString().replace("-", "");
+        admin.execute("CREATE SCHEMA " + schema);
+        try {
+            var ds = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema + ",public", user, pass);
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema)
+                    .placeholders(Map.of("vectorDimensions", "1024")).load().migrate();
+            var jdbc = new JdbcTemplate(ds);
+            var graph = new MixedGraphTraversal(jdbc);
+            var a = repo(jdbc, "alpha");
+            var b = repo(jdbc, "beta");
+            var c = repo(jdbc, "gamma");
+            long export = contract(jdbc, a, "EXPORT", "route", "shared");
+            long imported = contract(jdbc, b, "IMPORT", "route", "shared");
+            long next = contract(jdbc, b, "EXPORT", "event", "shared");
+            long consumer = contract(jdbc, c, "IMPORT", "event", "sink");
+            contract(jdbc, c, "IMPORT", "route", "unbound");
+            for (long[] link : List.of(new long[]{export, imported}, new long[]{next, consumer}))
+                jdbc.update("INSERT INTO contract_links(provider_contract,consumer_contract,confidence) VALUES(?,?,0.4)", link[0], link[1]);
+
+            var out = graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.OUTBOUND, 2);
+            assertEquals(List.of(List.of("shared","shared"), List.of("shared","shared","sink")),
+                    out.paths().stream().map(MixedGraphTraversal.Path::symbols).toList());
+            var chain = out.paths().getLast().hops();
+            assertEquals(List.of(b.generation,c.generation), chain.stream().map(MixedGraphTraversal.Edge::generationId).toList());
+            assertEquals(0.4, chain.getFirst().confidence(), 1e-6);
+            var in = graph.traverse("readers", c.id, c.generation, c.sha, "sink", MixedGraphTraversal.Direction.INBOUND, 2);
+            assertEquals(List.of(a.generation), in.paths().stream().filter(p -> p.hops().size()==2)
+                    .map(p -> p.hops().getLast().generationId()).toList());
+
+            jdbc.update("DELETE FROM team_repository_access WHERE repository_id=?", b.id);
+            assertTrue(graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
+            assertTrue(graph.traverse("readers", b.id, b.generation, b.sha, "shared", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
+        } finally {
+            admin.execute("DROP SCHEMA " + schema + " CASCADE");
+        }
+    }
+
+    private record Repo(UUID id, UUID generation, String sha) {}
+
+    private Repo repo(JdbcTemplate jdbc, String name) {
+        UUID id = jdbc.queryForObject("INSERT INTO repositories(owner,name,clone_url,team,mirror_path) VALUES('fixture',?,'','readers','') RETURNING id", UUID.class, name);
+        jdbc.update("INSERT INTO team_repository_access(repository_id,team) VALUES(?,'readers') ON CONFLICT DO NOTHING", id);
+        var sha = "d".repeat(40);
+        UUID gen = jdbc.queryForObject("INSERT INTO index_generations(repository_id,generation,commit_sha,published,repository_revision) VALUES(?,1,?,true,1) RETURNING id", UUID.class,id,sha);
+        return new Repo(id, gen, sha);
+    }
+
+    private long contract(JdbcTemplate jdbc, Repo repo, String role, String key, String symbol) {
+        return jdbc.queryForObject("""
+                INSERT INTO contracts(generation_id,contract_type,canonical_key,role,symbol,file_path,line,evidence,confidence,content_hash)
+                VALUES(?,'REST',?,?,?,'Routes.java',4,'fixture',0.9,'hash') RETURNING id
+                """, Long.class,repo.generation,key,role,symbol);
+    }
+}

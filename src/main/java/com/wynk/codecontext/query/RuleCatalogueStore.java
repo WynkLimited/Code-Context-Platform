@@ -74,8 +74,10 @@ public class RuleCatalogueStore {
         out.put("precisionSamples", samples);
         out.put("precisionTruePositives", tp);
         out.put("precisionFalsePositives", fp);
-        out.put("precision", samples == 0 ? null : (double) tp / (double) samples);
-        out.put("precisionEvidence", samples < 20 ? "INSUFFICIENT_SAMPLES" : "MEASURED");
+        int judged = tp + fp;
+        out.put("judgedSamples", judged);
+        out.put("precision", judged == 0 ? null : (double) tp / judged);
+        out.put("precisionEvidence", judged < 20 ? "INSUFFICIENT_SAMPLES" : "MEASURED");
         out.put("lifecycle", row.get("status"));
         out.put("updatedAt", row.get("updated_at") == null ? null : row.get("updated_at").toString());
         return out;

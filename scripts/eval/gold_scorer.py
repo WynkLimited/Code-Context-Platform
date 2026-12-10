@@ -96,15 +96,16 @@ def score_case(case: dict[str, Any]) -> dict[str, Any]:
     if kind == "localization_function":
         hit = localization_all_gold(predicted, gold, 10)
         return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": 1.0 if hit else 0.0, "metric": "FunctionAcc@10"}
+    counts = {"truePositives": len(set(predicted) & set(gold)), "predictedCount": len(set(predicted)), "goldCount": len(set(gold))}
     if kind == "impact":
         p, r, f1 = precision_recall(predicted, gold)
-        return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": f1, "precision": p, "recall": r, "metric": "impact_f1"}
+        return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": f1, "precision": p, "recall": r, "metric": "impact_f1", **counts}
     if kind == "rca":
         hit = top_n_hit(predicted, gold, 3)
         return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": 1.0 if hit else 0.0, "metric": "RCA_top3"}
     if kind == "review":
         p, r, f1 = precision_recall(predicted, gold)
-        return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": f1, "precision": p, "recall": r, "metric": "review_f1"}
+        return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": f1, "precision": p, "recall": r, "metric": "review_f1", **counts}
     if kind == "qa":
         hit = top_n_hit(predicted, gold, 5)
         return {"caseId": case.get("id"), "kind": kind, "status": "SCORED", "score": 1.0 if hit else 0.0, "metric": "QA_top5"}
@@ -119,6 +120,11 @@ def aggregate(set_name: str, results: Iterable[dict[str, Any]]) -> ScoreCard:
     value = None
     if scored:
         value = sum(float(row["score"]) for row in scored) / len(scored)
+    details = {"results": rows}
+    if scored and all("truePositives" in row for row in scored):
+        tp, pred, gold = (sum(row[key] for row in scored) for key in ("truePositives", "predictedCount", "goldCount"))
+        details.update(truePositives=tp, predictedCount=pred, goldCount=gold,
+                       microPrecision=tp / pred if pred else None, microRecall=tp / gold if gold else None)
     return ScoreCard(
         set_name=set_name,
         cases=len(rows),
@@ -126,7 +132,7 @@ def aggregate(set_name: str, results: Iterable[dict[str, Any]]) -> ScoreCard:
         unavailable=len(unavailable),
         metric=metric,
         value=value,
-        details={"results": rows},
+        details=details,
     )
 
 

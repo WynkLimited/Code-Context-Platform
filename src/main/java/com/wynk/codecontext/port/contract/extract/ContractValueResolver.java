@@ -15,7 +15,81 @@ final class ContractValueResolver {
             "(?m)^[ \\t]*([A-Za-z0-9_.-]+)[ \\t]*(?:=|:)[ \\t]*([^#\\s]*)");
     private static final Pattern PLACEHOLDER = Pattern.compile("^\\$\\{([^}:]+)(?::([^}]*))?}$");
 
+    record ResolvedExpression(String value, String placeholderKey, boolean resolvedFromConfig) {
+        boolean isUnresolvedPlaceholder() {
+            return placeholderKey != null && !placeholderKey.isBlank() && (value == null || value.contains("${"));
+        }
+    }
+
+    private static final Pattern ENV_CONFIG_FILE = Pattern.compile(
+            "(?:^|/)(?:application|values|bootstrap)-([A-Za-z0-9_-]+)\\.(?:properties|ya?ml)$");
+
     private ContractValueResolver() {}
+
+    static Map<String, Map<String, String>> propertiesByEnvironment(List<ExtractorFileSupport.SourceFile> files) {
+        var byEnv = new LinkedHashMap<String, Map<String, String>>();
+        var base = new LinkedHashMap<String, String>();
+        for (var file : files) {
+            String lower = file.path().toLowerCase(java.util.Locale.ROOT);
+            if (!(lower.endsWith(".properties") || lower.endsWith(".yaml") || lower.endsWith(".yml"))) {
+                continue;
+            }
+            Matcher envMatcher = ENV_CONFIG_FILE.matcher(lower);
+            if (envMatcher.find()) {
+                String env = envMatcher.group(1);
+                var envMap = byEnv.computeIfAbsent(env, k -> new LinkedHashMap<>());
+                addProperties(file.content(), envMap);
+            } else {
+                addProperties(file.content(), base);
+            }
+        }
+        var result = new LinkedHashMap<String, Map<String, String>>();
+        result.put("*", Map.copyOf(base));
+        for (var entry : byEnv.entrySet()) {
+            var merged = new LinkedHashMap<>(base);
+            merged.putAll(entry.getValue());
+            result.put(entry.getKey(), Map.copyOf(merged));
+        }
+        return Map.copyOf(result);
+    }
+
+    static ResolvedExpression resolveOrPlaceholder(
+            String expression,
+            Map<String, String> constants,
+            Map<String, String> properties) {
+        if (expression == null) return null;
+        String raw = expression.strip();
+        boolean quotedLiteral = raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"");
+        String value = stripQuotes(raw);
+        for (int i = 0; i < 2 && constants.containsKey(value); i++) value = constants.get(value);
+        if (!quotedLiteral && !constants.containsKey(raw) && !value.startsWith("${")
+                && !value.matches(".*[./:{}-].*")) return null;
+        String placeholderKey = null;
+        boolean resolvedFromConfig = false;
+        for (int i = 0; i < 4; i++) {
+            Matcher placeholder = PLACEHOLDER.matcher(value);
+            if (!placeholder.matches()) break;
+            placeholderKey = placeholder.group(1);
+            String resolved = properties.get(placeholderKey);
+            if (resolved != null && !resolved.isBlank()) {
+                value = resolved;
+                resolvedFromConfig = true;
+            } else if (placeholder.group(2) != null && !placeholder.group(2).isBlank()) {
+                value = placeholder.group(2);
+                resolvedFromConfig = true;
+            } else {
+                return new ResolvedExpression(value, placeholderKey, false);
+            }
+        }
+        if (value == null || value.isBlank()) return null;
+        if (value.contains("${")) {
+            Matcher inline = Pattern.compile("\\$\\{([^}:]+)(?::[^}]*)?}").matcher(value);
+            if (inline.find()) {
+                return new ResolvedExpression(value, inline.group(1), resolvedFromConfig);
+            }
+        }
+        return new ResolvedExpression(value, placeholderKey, resolvedFromConfig);
+    }
 
     static Map<String, String> properties(List<ExtractorFileSupport.SourceFile> files) {
         var values = new LinkedHashMap<String, String>();

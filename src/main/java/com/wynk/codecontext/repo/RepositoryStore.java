@@ -102,7 +102,7 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
         // push becomes searchable before embeddings/graph/contracts finish. COMPLETE/SYMBOLS/EMBEDDINGS
         // still address retained former default generations whose readiness flags remain after unpublish.
         String flag=switch(capability) {
-            case COMPLETE -> "g.snapshot_ready OR (NOT g.isolated_snapshot AND g.contracts_ready AND g.symbols_ready AND g.embeddings_ready AND g.text_ready)";
+            case COMPLETE -> "g.snapshot_ready OR (NOT g.isolated_snapshot AND g.contracts_ready AND g.symbols_ready AND (g.embeddings_ready OR g.embedding_metadata->>'mode'='disabled') AND g.text_ready)";
             case TEXT -> "g.text_ready";
             case SYMBOLS -> "g.symbols_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
             case EMBEDDINGS -> "g.embeddings_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
@@ -115,11 +115,12 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
             case EMBEDDINGS -> "g.published AND g.embeddings_ready";
             case COMPLETE -> "g.published";
         };
+        if (capability != Capability.EMBEDDINGS) flag="g.published OR ("+flag+")";
         String revisionFilter=revision==null?defaultFilter:gitRef?"""
-            (g.published OR (%s)) AND EXISTS (
+            (%s) AND EXISTS (
                 SELECT 1 FROM snapshot_git_references f WHERE f.repository_id=r.id
                     AND f.repository_revision=r.configuration_revision AND f.git_ref=? AND f.commit_sha=g.commit_sha)
-            """.formatted(flag):"(g.published OR ("+flag+")) AND g.commit_sha=?";
+            """.formatted(flag):"("+flag+") AND g.commit_sha=?";
         Object[] parameters=revision==null?new Object[]{team,repository}
                 :new Object[]{team,repository,gitRef?revision:revision.toLowerCase(java.util.Locale.ROOT)};
         return jdbc.query("""

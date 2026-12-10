@@ -41,14 +41,12 @@ fi
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
   cat <<EOF
 dry-run PITR drill plan
-  restore_url=$PITR_RESTORE_URL
   target_time=$PITR_TARGET_TIME
   expected_flyway=$EXPECTED_FLYWAY
   expected_repo=$EXPECTED_REPO_KEY
   expected_commit=$EXPECTED_COMMIT
   git_mirror=${GIT_MIRROR_PATH:-unset}
   zoekt_root=${ZOEKT_INDEX_ROOT:-unset}
-  mcp=${MCP_URL:-unset}
 EOF
   exit 0
 fi

@@ -43,9 +43,7 @@ public class GenerationRetentionService {
                       AND NOT EXISTS(SELECT 1 FROM deployments d JOIN repositories r ON r.id=d.repository_id
                         AND r.enabled AND r.configuration_revision=d.repository_revision
                         WHERE d.repository_id=g.repository_id AND d.repository_revision=g.repository_revision
-                          AND d.commit_sha=g.commit_sha
-                          AND (d.ended_at IS NULL OR EXISTS(SELECT 1 FROM runtime_observations o
-                            WHERE o.source_deployment=d.id OR o.destination_deployment=d.id)))
+                          AND d.commit_sha=g.commit_sha)
                       AND NOT EXISTS(SELECT 1 FROM cross_repo_impact_analyses a WHERE a.before_generation_id=g.id OR a.after_generation_id=g.id)
                       AND NOT EXISTS(SELECT 1 FROM contract_refresh_jobs f WHERE f.origin_generation_id=g.id)
                       AND NOT EXISTS(SELECT 1 FROM contracts c JOIN contract_links l ON l.provider_contract=c.id OR l.consumer_contract=c.id WHERE c.generation_id=g.id)

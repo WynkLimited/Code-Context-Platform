@@ -47,7 +47,7 @@ public final class PostgresContractIndexStore {
             FROM index_generations g JOIN repositories r ON r.id=g.repository_id
             JOIN contract_index_metadata m ON m.generation_id=g.id
             WHERE g.repository_id=? AND g.commit_sha=? AND g.repository_revision=?
-              AND g.embedding_fingerprint=? AND g.snapshot_ready
+              AND coalesce(g.embedding_fingerprint,g.embedding_metadata->>'mode')=? AND g.snapshot_ready
             ORDER BY g.generation DESC LIMIT 1
             """, this::header, repositoryId, sha, configuration, embeddingFingerprint)
                 .stream().findFirst().map(this::readIndex);

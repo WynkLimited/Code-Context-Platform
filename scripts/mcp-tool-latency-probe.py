@@ -121,10 +121,31 @@ def classify(payload):
     result = payload.get("result", {})
     if result.get("isError"):
         return "error"
-    text = json.dumps(result.get("structuredContent", result.get("content", ""))).lower()
-    if "incomplete" in text or "partial" in text or "unavailable" in text:
+    body = result.get("structuredContent")
+    if body is None:
+        content = result.get("content", [])
+        if len(content) != 1 or content[0].get("type") != "text":
+            return "error"
+        body = content[0].get("text")
+    if isinstance(body, dict) and "result" in body and "status" not in body and "coverage" not in body:
+        body = body["result"]
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return "error"
+    if isinstance(body, list):
+        return "ok"
+    if not isinstance(body, dict):
+        return "error"
+    statuses = [str(body.get(k, "")).upper() for k in ("coverage", "status", "completeness")]
+    if any(s in ("FAILED", "ERROR") for s in statuses):
+        return "error"
+    if body.get("errors") or body.get("truncated") or any(
+            marker in status for status in statuses for marker in
+            ("INCOMPLETE", "PARTIAL", "UNAVAILABLE", "NOT_INDEXED", "NOT_READY", "DISABLED", "STALE", "UNKNOWN")):
         return "incomplete"
-    return "ok"
+    return "ok" if any(statuses) or "results" in body else "incomplete"
 
 
 def pct(sorted_vals, p):
@@ -153,6 +174,8 @@ def main():
     repos = [r.strip() for r in a.repositories.split(",") if r.strip()]
     if not repos or a.calls < 1:
         ap.error("need at least one repository and --calls >= 1")
+    if a.warm_passes < 0:
+        ap.error("--warm-passes must be nonnegative")
     if a.concurrency < 1:
         ap.error("--concurrency must be >= 1")
 
@@ -172,6 +195,10 @@ def main():
         samples = {t: [] for t in CANONICAL}
         sizes = {t: [] for t in CANONICAL}
         counts = {"ok": 0, "incomplete": 0, "error": 0}
+
+        for tool in CANONICAL:
+            for i in range(a.warm_passes):
+                client.call(tool, fixture_args(repos[i % len(repos)], a.before_commit, a.after_commit)[tool])
 
         work = []
         for tool in CANONICAL:
@@ -207,8 +234,11 @@ def main():
         return 1
 
     print(f"{'tool':<18}{'n':>4}{'p50':>9}{'p95':>9}{'p99':>9}{'err':>5}{'inc':>5}{'sz_p95':>9}  (ms / bytes)")
+    passed = True
     for tool in CANONICAL:
-        vals = sorted(ms for ms, _ in samples[tool])
+        successful = sorted(ms for ms, status in samples[tool] if status == "ok")
+        passed = passed and bool(successful) and pct(successful, 95) < 300
+        vals = successful if a.success_only_p95 else sorted(ms for ms, _ in samples[tool])
         st = [s for _, s in samples[tool]]
         sz = sorted(sizes[tool])
         print(f"{tool:<18}{len(vals):>4}{pct(vals, 50):>9.1f}{pct(vals, 95):>9.1f}"
@@ -219,12 +249,12 @@ def main():
     print(f"\noverall: calls={total} concurrency={a.concurrency} "
           f"p50={pct(all_ms, 50):.1f}ms p95={pct(all_ms, 95):.1f}ms p99={pct(all_ms, 99):.1f}ms "
           f"error_rate={counts['error'] / total:.1%} incomplete_rate={counts['incomplete'] / total:.1%}")
-    print(f"HLD bounded MCP target: p95 <= 300ms → {'PASS' if pct(all_ms, 95) <= 300 else 'FAIL (baseline / non-prod)'}")
+    print(f"Successful p95 < 300ms for each canonical tool: {'PASS' if passed else 'FAIL / insufficient successful samples'}")
     print("legacy presence (1 call each; 'error' includes tool-level errors, not only absence):")
     for tool, status in legacy.items():
         print(f"  {tool:<16}{status}")
     print("Local/disposable probe only; not production-scale certification evidence.")
-    return 1 if counts["error"] == total else 0
+    return 1 if (a.success_only_p95 and not passed) or counts["error"] == total else 0
 
 
 if __name__ == "__main__":

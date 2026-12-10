@@ -1,5 +1,8 @@
 # Implementation and verification report
 
+> [!NOTE]
+> **Superseded historical report (2026-11-24).** For current status, task reconciliation, and verified CI evidence, see [docs/IMPLEMENTATION_PROGRESS.md](docs/IMPLEMENTATION_PROGRESS.md) and [docs/DEVELOPMENT_BACKLOG.md](docs/DEVELOPMENT_BACKLOG.md).
+
 ## Scope and repository safety
 
 Repository A at `/Users/b0266431/projects/MultiRepo-Code-Review-Agent` was inspected read-only. The reference application targets Java 17 and contains a substantially more complete contract index, extractor suite, Java/Kotlin analysis, compatibility engine, resolver, refresh path, and regression tests. The target is a separate Java 21 Spring Boot service and does not depend on Repository A at runtime. Repository B is the only repository changed.
