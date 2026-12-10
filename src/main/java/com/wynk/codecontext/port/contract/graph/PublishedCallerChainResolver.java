@@ -12,7 +12,7 @@ public final class PublishedCallerChainResolver {
         this((team,root,generation,target,limit)->jdbc.query("""
             SELECT g.id,caller.symbol_key,site.file_path,site.start_line,site.end_line,edge.evidence,edge.confidence
             FROM semantic_call_edges edge
-            JOIN index_generations g ON g.id=edge.generation_id AND g.repository_id=edge.repository_id AND (g.published OR g.snapshot_ready)
+            JOIN index_generations g ON g.id=edge.generation_id AND g.repository_id=edge.repository_id AND %s
             JOIN repositories r ON r.id=g.repository_id AND r.enabled AND r.configuration_revision=g.repository_revision
             JOIN team_repository_access access ON access.repository_id=r.id AND access.team=?
             JOIN semantic_call_sites site ON site.id=edge.call_site_id AND site.repository_id=r.id
@@ -24,7 +24,7 @@ public final class PublishedCallerChainResolver {
             WHERE lower(r.owner||'/'||r.name)=? AND g.id=? AND g.commit_sha=? AND target.symbol_key=?
               AND edge.resolution_status='RESOLVED' AND caller.symbol_key=site.caller_class||'#'||site.caller_method
             ORDER BY caller.symbol_key,site.file_path,site.start_line,edge.id LIMIT ?
-            """,(rs,n)->new Edge(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getInt(4),rs.getInt(5),rs.getString(6),rs.getDouble(7)),
+            """.formatted(com.wynk.codecontext.repo.RepositoryStore.COMPLETE_GENERATION_SQL),(rs,n)->new Edge(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getInt(4),rs.getInt(5),rs.getString(6),rs.getDouble(7)),
                 team,root.consumerRepository().toLowerCase(Locale.ROOT),generation,root.consumerCommit(),target,limit));
     }
     PublishedCallerChainResolver(EdgeSource source){this.source=source;}

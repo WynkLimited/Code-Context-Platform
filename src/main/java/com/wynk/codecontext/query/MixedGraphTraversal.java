@@ -253,12 +253,12 @@ public class MixedGraphTraversal {
                 JOIN deployments callee ON callee.id=o.destination_deployment
                 JOIN repositories pr ON pr.id=peer.repository_id AND pr.enabled AND pr.configuration_revision=peer.repository_revision
                 JOIN team_repository_access pa ON pa.repository_id=pr.id AND pa.team=a.team
-                JOIN LATERAL (SELECT id FROM index_generations
-                    WHERE repository_id=pr.id AND repository_revision=peer.repository_revision AND commit_sha=peer.commit_sha
-                      AND (published OR snapshot_ready) ORDER BY generation DESC LIMIT 1) pg ON true
+                JOIN LATERAL (SELECT g.id FROM index_generations g
+                    WHERE g.repository_id=pr.id AND g.repository_revision=peer.repository_revision AND g.commit_sha=peer.commit_sha
+                      AND %5$s ORDER BY g.generation DESC LIMIT 1) pg ON true
                 WHERE g.id=? AND r.id=?
                 ORDER BY o.window_end DESC,o.id LIMIT 101
-                """.formatted(from,to,local,remote);
+                """.formatted(from,to,local,remote,com.wynk.codecontext.repo.RepositoryStore.COMPLETE_GENERATION_SQL);
         return jdbc.query(sql, (rs, n) -> edge(rs), team,symbol,generationId,repositoryId);
     }
 

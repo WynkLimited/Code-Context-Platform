@@ -212,9 +212,9 @@ WHERE edge.repository_id=? AND edge.generation_id=? AND site.generation_id=? AND
     WHERE classpath.repository_id=edge.repository_id AND classpath.generation_id=edge.generation_id
       AND dependency.group_id||':'||dependency.artifact_id||':'||dependency.version=site.dependency_artifact
       AND dependency.version=site.dependency_version AND dependency.artifact_path IS NOT NULL)
-  AND EXISTS(SELECT 1 FROM index_generations published WHERE published.id=edge.generation_id AND (published.published OR published.snapshot_ready)
-              AND published.repository_revision=r.configuration_revision)
-""",(rs,n)->{
+  AND EXISTS(SELECT 1 FROM index_generations g WHERE g.id=edge.generation_id AND %s
+              AND g.repository_revision=r.configuration_revision)
+""".formatted(com.wynk.codecontext.repo.RepositoryStore.COMPLETE_GENERATION_SQL),(rs,n)->{
                         String extractor=rs.getString(17);
                         boolean kotlinEdge=extractor!=null&&extractor.startsWith("kotlin-compiler");
                         String completeness=kotlinMetadataIncomplete?"INCOMPLETE_KOTLIN_METADATA"

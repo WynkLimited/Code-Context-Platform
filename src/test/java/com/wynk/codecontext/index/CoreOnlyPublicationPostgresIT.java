@@ -60,7 +60,11 @@ class CoreOnlyPublicationPostgresIT {
                 assertTrue(repos.resolveGeneration("readers",repo.id(),sha,RepositoryStore.Capability.EMBEDDINGS).isEmpty());
                 assertEquals("disabled",jdbc.queryForObject("SELECT embedding_metadata->>'mode' FROM index_generations WHERE id=?",String.class,complete.generation()));
                 assertTrue(jdbc.queryForObject("SELECT count(*) FROM code_nodes WHERE generation_id=? AND symbol=?",Integer.class,complete.generation(),method)>0);
-                if(old!=null) assertTrue(repos.resolveGeneration("readers",repo.id(),old,RepositoryStore.Capability.COMPLETE).isPresent());
+                if(old!=null) {
+                    var retained=repos.resolveGeneration("readers",repo.id(),old,RepositoryStore.Capability.COMPLETE).orElseThrow();
+                    var contractStore=ctx.getBean(com.wynk.codecontext.port.contract.PostgresContractIndexStore.class);
+                    assertEquals(old,contractStore.atGeneration(repo.id(),retained.generation()).orElseThrow().index().commit());
+                }
                 if(old!=null) baseline=old;
                 old=sha;
             }

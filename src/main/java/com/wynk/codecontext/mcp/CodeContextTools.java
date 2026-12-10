@@ -738,7 +738,7 @@ public class CodeContextTools {
             JOIN team_repository_access a ON a.repository_id=r.id AND a.team=?
             LEFT JOIN LATERAL (
                 SELECT g.id FROM index_generations g WHERE g.repository_id=r.id AND g.repository_revision=r.configuration_revision
-                  AND g.commit_sha=d.commit_sha AND (g.published OR g.snapshot_ready)
+                  AND g.commit_sha=d.commit_sha AND %1$s
                 ORDER BY g.generation DESC LIMIT 1
             ) generation ON true
             LEFT JOIN LATERAL (
@@ -748,9 +748,9 @@ public class CodeContextTools {
                 JOIN LATERAL (SELECT id,outcome,observed_at,evidence_key FROM deployment_health_events
                     WHERE deployment_id=prior.id AND observed_at<=? AND recorded_at<=?
                     ORDER BY observed_at DESC LIMIT 1) h ON h.outcome='GOOD'
-                LEFT JOIN LATERAL (SELECT id FROM index_generations WHERE repository_id=prior.repository_id
-                    AND repository_revision=prior.repository_revision AND commit_sha=prior.commit_sha
-                    AND (published OR snapshot_ready) ORDER BY generation DESC LIMIT 1) prior_generation ON true
+                LEFT JOIN LATERAL (SELECT g.id FROM index_generations g WHERE g.repository_id=prior.repository_id
+                    AND g.repository_revision=prior.repository_revision AND g.commit_sha=prior.commit_sha
+                    AND %1$s ORDER BY g.generation DESC LIMIT 1) prior_generation ON true
                 WHERE prior.repository_id=d.repository_id AND prior.repository_revision=d.repository_revision
                   AND prior.environment=d.environment AND prior.service=d.service
                   AND prior.commit_sha<>d.commit_sha AND prior.started_at<d.started_at AND prior.recorded_at<=?
@@ -759,7 +759,7 @@ public class CodeContextTools {
             WHERE d.repository_id=? AND d.service=? AND d.environment=? AND d.started_at<=?
               AND (d.ended_at IS NULL OR d.ended_at>?) AND d.recorded_at<=?
             ORDER BY d.started_at DESC,d.id LIMIT 51
-            """,to,team(),to,to,to,to,repo.id(),service,environment,to,from,to);
+            """.formatted(RepositoryStore.COMPLETE_GENERATION_SQL),to,team(),to,to,to,to,repo.id(),service,environment,to,from,to);
         var results=deployments.subList(0,Math.min(50,deployments.size()));
         for(var deployment:results) {
             if(deployment.get("generation") instanceof UUID generation && deployment.get("commit") instanceof String deployedCommit)

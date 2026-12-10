@@ -87,6 +87,12 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
     public Optional<UUID> currentGeneration(UUID repositoryId) {
         return jdbc.query("SELECT id FROM index_generations WHERE repository_id=? AND published",(rs,n)->rs.getObject(1,UUID.class),repositoryId).stream().findFirst();
     }
+    // Complete evidence remains readable at an explicitly selected retained generation.
+    public static final String COMPLETE_GENERATION_SQL = """
+            (g.published OR g.snapshot_ready OR (NOT g.isolated_snapshot AND g.text_ready AND g.symbols_ready
+              AND g.contracts_ready AND (g.embeddings_ready OR g.embedding_metadata->>'mode'='disabled')))
+            """;
+
     public enum Capability { COMPLETE, TEXT, SYMBOLS, EMBEDDINGS }
 
     public Optional<GenerationRevision> resolveGeneration(String team, UUID repository, String revision) {
@@ -102,7 +108,7 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
         // push becomes searchable before embeddings/graph/contracts finish. COMPLETE/SYMBOLS/EMBEDDINGS
         // still address retained former default generations whose readiness flags remain after unpublish.
         String flag=switch(capability) {
-            case COMPLETE -> "g.snapshot_ready OR (NOT g.isolated_snapshot AND g.contracts_ready AND g.symbols_ready AND (g.embeddings_ready OR g.embedding_metadata->>'mode'='disabled') AND g.text_ready)";
+            case COMPLETE -> COMPLETE_GENERATION_SQL;
             case TEXT -> "g.text_ready";
             case SYMBOLS -> "g.symbols_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
             case EMBEDDINGS -> "g.embeddings_ready AND (g.isolated_snapshot OR g.published OR g.contracts_ready)";
@@ -115,7 +121,7 @@ SELECT r.id,r.owner,r.name,r.clone_url,r.team,r.default_branch,r.repository_type
             case EMBEDDINGS -> "g.published AND g.embeddings_ready";
             case COMPLETE -> "g.published";
         };
-        if (capability != Capability.EMBEDDINGS) flag="g.published OR ("+flag+")";
+        if (capability != Capability.EMBEDDINGS && capability != Capability.COMPLETE) flag="g.published OR ("+flag+")";
         String revisionFilter=revision==null?defaultFilter:gitRef?"""
             (%s) AND EXISTS (
                 SELECT 1 FROM snapshot_git_references f WHERE f.repository_id=r.id
