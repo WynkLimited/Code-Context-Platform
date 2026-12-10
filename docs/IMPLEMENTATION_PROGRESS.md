@@ -11,9 +11,22 @@ Baseline main `e0d2649`. Verified GitHub run 47186125079 concluded success on `f
 
 ## December 10 feature branch checkpoints
 
-Branch `codex/ccp-prd-completion`. `f1916e9` records authorized, revision-aware traversal through existing contract links and runtime observations. The disposable V1–V34 regression batch passed 9 tests. The full Java unit suite passed 409 tests with zero failures, errors or skips. [Hosted CI for f1916e9](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48530332025) was dispatched. Its candidate scan is under investigation.
+Branch `codex/ccp-prd-completion`. **Production verdict NO-GO.**
 
-`c7906e0` passes dependency-bearing SCIP on the local pinned, no-network compiler image with JAR content fingerprinting. The producer consumes an approved build's read-only dependency bundle. Hosted and Kubernetes producer acceptance remain open. The next checkpoint measures time from signed webhook receipt to the commit's TEXT-ready event. Representative time to the first correct search result remains unmeasured.
+| Scope | Development and verification checkpoint |
+| --- | --- |
+| T0.2–T0.3 | Synthetic scorecards now expose impact/review precision and sample denominators. Root status documents refer to this ledger. Approved historical corpus and owner sign-off remain open. |
+| T1.1, T1.3, T3.1 | Core-only publish and retained SHA verified on PostgreSQL 17 with Zoekt. Static and observed paths enforce repository authorization and use each hop's revision. Run `f1916e9` established 409 unit passes. |
+| T3.2–T3.4, T4.8 | Runtime health events, route method, recovery, pinned metadata and bounded rule lookup have implementations. Disposable PostgreSQL verified recovery across environments, denied metadata, and stale PR-head exclusion. Live telemetry coverage, confirmed-link denominator, approved private metadata sources and per-rule feedback remain open. |
+| T2.2, T4.1 | Both classpath-free and dependency-bearing SCIP production passed in a pinned, network-disabled runner. Dependency inputs come from approved builds and carry content fingerprints. Cluster runner and build-matrix certification remain open. |
+| T4.2 | SAST, dependency/secret/image scans, CycloneDX generation, configurable coverage checks and digest-signing workflow are in CI. [Run 48531510792](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48531510792) at `0c7410b` passed CodeQL and blocked the candidate on high-severity image findings. `be46c2c` updated Zoekt and the runtime inputs. [CI 48533104120](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48533104120) still blocks image promotion. Release credentials, approved coverage floor and exact signed digest are outstanding. |
+| T4.3–T4.5 | All three Kustomize overlays render with resolved PVC references. No cluster deployment was performed. A populated V34 logical dump/restore passed locally, including the pre-mutation pgvector witness. WAL/PITR, whole-environment storage and authenticated restored search, and supported upgrade baselines need environment evidence. |
+| T4.6, T5.1 | Signed receipt-to-TEXT-ready timing recorded and tested with authenticated MCP. Successful per-tool latency uses its own timer. The HLD p95s remain unverified on representative load. |
+| Other tasks | The backlog records exact remaining criteria, including hot-repository scheduling fairness, thin PR-overlay equivalence, REST/Kafka field evidence, availability, live ingress, overload, evaluation and rollout. |
+
+The local run after correcting the V34 fixture expectation and portable SCIP runner passed four selected service-backed cases, including signed push and the populated semantic/impact fixture. A broader earlier run failed on the superseded migration assertion and the restore-fixture handoff that depended on it. The patched Zoekt digest indexed and served a real Git fixture. Python script tests passed 14 cases. Exact candidate checks remain separate from local fixture results.
+
+**Next checkpoint.** Finish the hosted image scan diagnosis, verify the new incident and catalogue changes against the authenticated integration fixture, and archive the exact SHA and blocking results. Advance the outstanding workflow and isolated-runner requirements after those checks.
 
 ## Hosted CCP-01–25 development closure — December 4, 2026
 

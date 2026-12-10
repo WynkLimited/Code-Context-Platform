@@ -357,7 +357,7 @@ public class GitRepositoryManager {
         try(Git git=Git.open(root.toFile());RevWalk walk=new RevWalk(git.getRepository())) {
             ObjectId commit=git.getRepository().resolve(revision+"^{tree}");if(commit==null)throw new IOException("indexed commit is unavailable");
             try(TreeWalk tree=TreeWalk.forPath(git.getRepository(),repoPath,walk.parseTree(commit))) {
-                if(tree==null||tree.getFileMode(0).getObjectType()!=org.eclipse.jgit.lib.Constants.OBJ_BLOB||tree.getFileMode(0).getObjectType()==org.eclipse.jgit.lib.Constants.OBJ_COMMIT)throw new IOException("file not found in indexed commit");
+                if(tree==null||tree.getFileMode(0).getObjectType()!=org.eclipse.jgit.lib.Constants.OBJ_BLOB||tree.getFileMode(0).getObjectType()==org.eclipse.jgit.lib.Constants.OBJ_COMMIT)throw new java.nio.file.NoSuchFileException(relativePath,null,"file not found in indexed commit");
                 var loader=git.getRepository().open(tree.getObjectId(0));if(loader.getSize()>maxBytes)throw new IOException("file exceeds read limit");
                 byte[] content=loader.getBytes((int)maxBytes);if(new String(content,java.nio.charset.StandardCharsets.UTF_8).indexOf('\0')>=0)throw new IOException("binary source file cannot be displayed");
                 return new String(content,java.nio.charset.StandardCharsets.UTF_8);

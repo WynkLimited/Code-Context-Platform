@@ -16,6 +16,7 @@ fi
 exec docker run --rm --pull=never --network none --read-only \
   --cap-drop=ALL --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 1g --pids-limit 128 --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+  --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env "GIT_CONFIG_VALUE_0=$checkout" \
   --mount "type=bind,source=$index,target=$index" \
   --mount "type=bind,source=$checkout,target=$checkout,readonly" \
   --entrypoint /usr/local/bin/zoekt-git-index "$IMAGE" \
