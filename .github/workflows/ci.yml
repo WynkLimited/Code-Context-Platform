@@ -131,7 +131,7 @@ jobs:
       - name: Start pinned Zoekt service and indexer
         run: |
           set -euo pipefail
-          image=ghcr.io/sourcegraph/zoekt:0.0.0-20261026142308-e8242d26df19
+          image=ghcr.io/sourcegraph/zoekt:0.0.0-20261209204717-f1cdc96a6912@sha256:0ef05ce45089f2849d5fa76e47bd5efb886617dcb0e31717b8825c129ba0a4ec
           mkdir -p "$RUNNER_TEMP/zoekt-index"
           docker pull "$image"
           docker create --name zoekt-tools --entrypoint /bin/true "$image"

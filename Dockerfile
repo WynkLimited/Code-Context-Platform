@@ -1,4 +1,4 @@
-FROM ghcr.io/sourcegraph/zoekt:0.0.0-20261026142308-e8242d26df19@sha256:deb238e0c4ca1e2206c056e60fc95ed6510d2aa64a503ca7b344a38c832dcf50 AS zoekt-tools
+FROM ghcr.io/sourcegraph/zoekt:0.0.0-20261209204717-f1cdc96a6912@sha256:0ef05ce45089f2849d5fa76e47bd5efb886617dcb0e31717b8825c129ba0a4ec AS zoekt-tools
 FROM maven:3.9.11-eclipse-temurin-21@sha256:6fdc855a6ed81d288ca7ca37ac6ff5e9308b612485c0801d70b25a858c83d237 AS build
 WORKDIR /build
 COPY pom.xml .

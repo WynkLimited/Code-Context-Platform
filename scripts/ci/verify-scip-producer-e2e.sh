@@ -62,3 +62,23 @@ assert len(artifact)>0
 assert len(manifest["dependencyFingerprint"])==64
 print("SCIP_PRODUCER_E2E_OK", manifest["sha256"], "bytes", len(artifact))
 PY
+
+
+# Also certify the standalone path under Bash versions that treat empty arrays as unbound.
+unset SCIP_DEPENDENCIES
+cat > "$commit_dir/src/main/java/RevisionMarker.java" <<'SOURCE'
+class RevisionMarker { String marker() { return "classpath-free"; } }
+SOURCE
+git -C "$commit_dir" add .
+git -C "$commit_dir" commit -qm "classpath-free marker"
+no_deps_commit="$(git -C "$commit_dir" rev-parse HEAD)"
+printf '{"repositoryId":"%s","commit":"%s","scipJavaVersion":"0.14.2"}\n' "$repo_uuid" "$no_deps_commit" > "$work/outbox/$repo_uuid/$no_deps_commit.request.json"
+bash "$root/scripts/ci/scip-outbox-producer.sh"
+test -s "$work/inbox/$repo_uuid/$no_deps_commit.scip"
+python3 - "$work/inbox/$repo_uuid/$no_deps_commit.json" <<'PYTHON'
+import json
+import sys
+with open(sys.argv[1]) as manifest:
+    assert json.load(manifest)["dependencyFingerprint"] == "classpath-free"
+print("SCIP_PRODUCER_CLASSPATH_FREE_OK")
+PYTHON

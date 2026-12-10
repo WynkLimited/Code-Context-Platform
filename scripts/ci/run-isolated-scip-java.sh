@@ -38,7 +38,7 @@ docker run --rm --cidfile "$cid_file" --pull=never --read-only --network none \
   --mount "type=bind,source=$source_dir,target=/source,readonly" \
   --mount "type=bind,source=$tool_dir,target=/scip-tools,readonly" \
   --mount "type=bind,source=$generator,target=/generate-scip-java.sh,readonly" \
-  --mount "type=bind,source=$work,target=/artifact" --workdir /source "${deps[@]}" \
+  --mount "type=bind,source=$work,target=/artifact" --workdir /source ${deps[@]+"${deps[@]}"} \
   "$image" /bin/bash -c 'ulimit -f 32768; exec /bin/bash /generate-scip-java.sh /scip-tools /artifact/index.scip "$@"' -- "$@" &
 runner="$!"
 (
