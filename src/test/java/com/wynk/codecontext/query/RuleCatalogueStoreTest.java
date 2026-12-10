@@ -21,7 +21,7 @@ class RuleCatalogueStoreTest {
         var active = row("null-checks", "ACTIVE", "src/AGENTS.md", 5, 4, 1);
         var jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForList(anyString(), eq("null-checks"))).thenReturn(List.of(active));
-        when(jdbc.queryForList(anyString())).thenReturn(List.of(active));
+        when(jdbc.queryForList(anyString(), eq("platform"))).thenReturn(List.of(active));
 
         var store = new RuleCatalogueStore(jdbc);
         var found = store.lookup("null-checks");
@@ -31,10 +31,10 @@ class RuleCatalogueStoreTest {
         assertEquals("INSUFFICIENT_SAMPLES", rule.get("precisionEvidence"));
         assertEquals(0.8d, (Double) rule.get("precision"), 1e-9);
 
-        var hints = store.hintsForPaths(List.of("src/main/App.java"));
+        var hints = store.hintsForPaths("platform",List.of("src/main/App.java"));
         assertEquals(1, hints.size());
         assertEquals("null-checks", hints.getFirst().get("ruleKey"));
-        assertTrue(store.hintsForPaths(List.of("other/App.java")).isEmpty());
+        assertTrue(store.hintsForPaths("platform",List.of("other/App.java")).isEmpty());
     }
 
     private static Map<String, Object> row(String key, String status, String source, int samples, int tp, int fp) {

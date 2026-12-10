@@ -15,7 +15,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Stream;
 
-final class ExtractorFileSupport {
+public final class ExtractorFileSupport {
 
     private static final List<String> IGNORED = List.of(
             "/.git/", "/target/", "/build/", "/out/", "/node_modules/",
@@ -23,7 +23,7 @@ final class ExtractorFileSupport {
 
     private ExtractorFileSupport() {}
 
-    record SourceFile(String path, String content) {}
+    public record SourceFile(String path, String content) {}
 
     static List<SourceFile> read(
             RepositoryContext repository,

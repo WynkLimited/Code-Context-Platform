@@ -32,7 +32,7 @@ public class RestContractExtractor implements ContractExtractor {
         this.mapper = mapper;
     }
 
-    public static final String VERSION = "1.5.0";
+    public static final String VERSION = "1.6.0";
     private static final long MAX_BYTES = 2L * 1024 * 1024;
     private static final Pattern CLASS_PATH = Pattern.compile(
             "@(?:Path|RequestMapping)\\s*\\(\\s*(?:(?:value|path)\\s*=\\s*)?([^,\\)]+)");
@@ -92,11 +92,15 @@ public class RestContractExtractor implements ContractExtractor {
         List<ExtractorFileSupport.SourceFile> files = ExtractorFileSupport.read(
                 repository, Set.of(".java", ".kt", ".go", ".py", ".ts", ".js", ".cs", ".rs", ".properties", ".yaml", ".yml", ".json"), MAX_BYTES);
         Map<String, String> properties = ContractValueResolver.properties(files);
+        Map<String, Map<String, String>> propsByEnv = ContractValueResolver.propertiesByEnvironment(files);
+        var knownAliases = com.wynk.codecontext.runtime.ServiceRegistryService.discoverAliases(repository.repository(), files);
         String owningService = properties.getOrDefault("spring.application.name",
                 properties.getOrDefault("quarkus.application.name", ""));
         if (owningService.isBlank() && repository.repository() != null && !repository.repository().isBlank()) {
             owningService = repository.repository();
         }
+        String servletContextPath = properties.getOrDefault("server.servlet.context-path",
+                properties.getOrDefault("spring.webflux.base-path", ""));
         for (var file : files) {
             Map<String, String> constants = ContractValueResolver.constants(file.content());
             boolean client = file.content().contains("@RegisterRestClient")
@@ -112,6 +116,9 @@ public class RestContractExtractor implements ContractExtractor {
             if (basePath == null) {
                 // An unresolved class-level base path cannot be safely joined to method paths.
                 continue;
+            }
+            if (!client && !servletContextPath.isBlank() && !basePath.startsWith(servletContextPath)) {
+                basePath = join(servletContextPath, basePath);
             }
             var jax = JAX_METHOD.matcher(file.content());
             while (jax.find()) {
@@ -139,6 +146,35 @@ public class RestContractExtractor implements ContractExtractor {
                         file.content(), spring.start(), "spring-web", spring.group(),
                         targetEvidence(targetService), exports, imports);
             }
+            var typedCalls=file.path().toLowerCase(Locale.ROOT).endsWith(".java")
+                    ? JavaHttpClientAstExtractor.extract(file.content(), constants, propsByEnv, knownAliases)
+                    : List.<JavaHttpClientAstExtractor.ClientCall>of();
+            if (!typedCalls.isEmpty()) {
+                for (var call : typedCalls) {
+                    var evidence = new LinkedHashMap<String, Object>();
+                    if (!"_".equals(call.targetService())) {
+                        evidence.put("targetService", call.targetService());
+                        evidence.put("targetResolution", "EXACT".equals(call.provenance())
+                                ? "FEIGN_OR_REST_CLIENT_NAME" : "CONFIG_BASE_URL");
+                    }
+                    evidence.put("provenance", call.provenance());
+                    evidence.put("callingMethod", call.callingMethod());
+                    evidence.put("environment", call.environment());
+                    evidence.put("astLine", call.line());
+                    evidence.put("confidenceOverride", call.confidence());
+                    if (call.unresolvedConfigKey() != null) {
+                        evidence.put("unresolvedConfigKey", call.unresolvedConfigKey());
+                    }
+                    if (call.resolvedBaseUrl() != null) {
+                        evidence.put("resolvedBaseUrl", call.resolvedBaseUrl());
+                    }
+                    int offset = lineToOffset(file.content(), call.line());
+                    add(repository, true, call.httpMethod(), call.path(), file.path(),
+                            file.content(), offset, call.framework(),
+                            call.httpMethod() + " " + call.path() + " (" + call.callingMethod() + ")",
+                            evidence, exports, imports);
+                }
+            }
             var python = PYTHON_REQUEST.matcher(file.content());
             while (python.find()) {
                 add(repository, true, python.group(1), pathFromUrl(python.group(2)), file.path(),
@@ -163,14 +199,24 @@ public class RestContractExtractor implements ContractExtractor {
             while (webClient.find()) {
                 String path = ContractValueResolver.resolve(webClient.group(2), constants, properties);
                 if (path == null) continue;
-                add(repository, true, webClient.group(1), pathFromUrl(path), file.path(),
+                int line=ContractEntryMetadata.lineRange(file.content(),webClient.start(),webClient.start()+1).startLine();
+                String route=pathFromUrl(path);
+                String method=webClient.group(1);
+                if(typedCalls.stream().anyMatch(call->call.line()==line && "spring-webclient".equals(call.framework())
+                        && call.httpMethod().equalsIgnoreCase(method) && call.path().equals(route))) continue;
+                add(repository, true, method, route, file.path(),
                         file.content(), webClient.start(), "spring-webclient", webClient.group(), exports, imports);
             }
             var restTemplate = REST_TEMPLATE.matcher(file.content());
             while (restTemplate.find()) {
                 String path = ContractValueResolver.resolve(restTemplate.group(2), constants, properties);
                 if (path == null) continue;
-                add(repository, true, restMethod(restTemplate.group(1)), pathFromUrl(path), file.path(),
+                int line=ContractEntryMetadata.lineRange(file.content(),restTemplate.start(),restTemplate.start()+1).startLine();
+                String route=pathFromUrl(path);
+                String method=restMethod(restTemplate.group(1));
+                if(typedCalls.stream().anyMatch(call->call.line()==line && "spring-rest-template".equals(call.framework())
+                        && call.httpMethod().equalsIgnoreCase(method) && call.path().equals(route))) continue;
+                add(repository, true, method, route, file.path(),
                         file.content(), restTemplate.start(), "spring-rest-template", restTemplate.group(), exports, imports);
             }
             var rust = RUST_REQWEST.matcher(file.content());
@@ -353,6 +399,9 @@ public class RestContractExtractor implements ContractExtractor {
                 VERSION);
         String key = identity.canonicalKey() + "|" + sourceFile;
         if (client) {
+            if (base.containsKey("callingMethod")) {
+                key += "|" + base.get("environment") + "|" + base.get("callingMethod") + "|" + base.get("astLine");
+            }
             imports.putIfAbsent(key, new ContractImport(identity, ContractType.REST, sourceFile,
                     identity.canonicalKey(), null, metadata));
         } else {
@@ -423,6 +472,16 @@ public class RestContractExtractor implements ContractExtractor {
             classIdx = content.indexOf("interface ");
         }
         return classIdx < 0 ? content : content.substring(0, classIdx);
+    }
+
+    private static int lineToOffset(String content, int line) {
+        if (content == null || line <= 1) return 0;
+        int current = 1;
+        for (int i = 0; i < content.length(); i++) {
+            if (current == line) return i;
+            if (content.charAt(i) == '\n') current++;
+        }
+        return 0;
     }
 
     private static String sha256(String value) {

@@ -69,12 +69,13 @@ class SharedLibraryImpactPostgresIT {
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
     @Autowired Flyway flyway;
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
     @Autowired RepositoryStore repositories;
     @Autowired PostgresContractIndexStore contractIndexes;
     @Autowired IndexingService indexing;
     @Autowired ScipGenerationCoordinator scipGeneration;
     @Autowired RepositoryIndexLeaseManager repositoryIndexLeases;
-    @Autowired ConsumerContractIndexRefresher contractRefresher;
+    @MockitoSpyBean ConsumerContractIndexRefresher contractRefresher;
     @Autowired JsonMapper json;
     @Autowired com.wynk.codecontext.config.CodeContextProperties config;
     @MockitoSpyBean ZoektIndexer zoektIndexer;
@@ -155,6 +156,11 @@ class SharedLibraryImpactPostgresIT {
         // The missed-event test makes its fixtures due explicitly. Keep clock jumps from
         // scheduling unrelated HEAD jobs during compatibility assertions.
         jdbc.execute("ALTER TABLE repositories ALTER COLUMN refresh_due_at SET DEFAULT 'infinity'::timestamptz");
+        // Fence background claims before clearing the preceding fixture's database and mirror paths.
+        jdbc.update("UPDATE repositories SET enabled=false,desired_enabled=false WHERE enabled OR desired_enabled");
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30))
+                .until(() -> Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT NOT EXISTS(SELECT 1 FROM repository_index_leases WHERE lease_expires_at>now())",Boolean.class)));
         jdbc.update("DELETE FROM cross_repo_impact_analyses");
         jdbc.update("DELETE FROM contract_links");
         jdbc.update("DELETE FROM semantic_call_edges");
@@ -188,8 +194,18 @@ class SharedLibraryImpactPostgresIT {
     @Order(Integer.MAX_VALUE)
     void indexesGitRepositoriesPersistsV4V5V6V7V8V9AndReturnsExactImpactThroughMcp() throws Exception {
         assertEquals(0, flyway.migrate().migrationsExecuted, "restarting against an existing migrated database must be a no-op");
-        assertEquals("32", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
+        assertEquals("34", jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String.class));
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')", Boolean.class)));
+        var fencedPublications=new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(invocation -> {
+            UUID generation=invocation.getArgument(0);
+            if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                    || !Boolean.TRUE.equals(jdbc.queryForObject(
+                            "SELECT published FROM index_generations WHERE id=?",Boolean.class,generation)))
+                throw new IllegalStateException("contract links must bind within the fenced generation publication");
+            fencedPublications.incrementAndGet();
+            return invocation.callRealMethod();
+        }).when(contractRefresher).refreshGeneration(any(UUID.class));
 
         Path artifactRepository = ROOT.resolve("maven-repository");
         publishMoneyArtifact(artifactRepository, "1.0", "public String convert(String value) { return value; }\n    public String convert(Integer value) { return value.toString(); }");
@@ -587,6 +603,7 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
         assertEquals(failedCommit,recovered.index().commit());assertNotEquals(lastPublished,recovered.generationId());
         assertEquals(lastPublished,contractIndexes.previousSuccessful(provider,recovered.generationNumber()).orElseThrow().generationId(),
                 "a later success at the same SHA must not turn failed candidates into successful baselines");
+        assertTrue(fencedPublications.get()>0,"the normal indexing entry point must publish fenced contract links");
     }
 
 
@@ -811,7 +828,13 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
             String nextSha;
             try (Git git = Git.open(source.toFile())) { nextSha = git.getRepository().resolve("HEAD").name(); }
             assertNotEquals(priorSha, nextSha);
-            UUID job = indexing.enqueue("Fixture", "early-text-service", nextSha, "early-text:"+UUID.randomUUID());
+            var lag=meters.get("ccp_push_to_text_ready_seconds").timer();
+            long samplesBefore=lag.count();
+            var branch=repositories.find("Fixture","early-text-service").orElseThrow().defaultBranch();
+            var accepted=githubSnapshotEvent("push",Map.of("ref","refs/heads/"+branch,"after",nextSha,
+                    "repository",Map.of("full_name","Fixture/early-text-service")));
+            assertTrue(accepted.path("accepted").asBoolean(),accepted.toString());
+            UUID job=UUID.fromString(accepted.path("jobId").asText());
             indexing.poll();
 
             UUID textGeneration = null;
@@ -831,6 +854,8 @@ AND edge.resolution_status='RESOLVED' AND site.resolved_signature='convert(java.
                 Thread.sleep(100);
             }
             assertNotNull(textGeneration, "text_ready must publish before embeddings finish under the hold");
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5))
+                    .until(() -> lag.count()>samplesBefore);
 
             var mcp = new LifecycleMcp(API_KEY);
             String key = "Fixture/early-text-service";
@@ -1504,6 +1529,24 @@ SELECT EXISTS(SELECT 1 FROM contracts WHERE generation_id=? AND contract_type='M
         assertTrue(observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText().endsWith("GET:/marker"),
                 observationEvidence.path("staticRouteCandidates").path(0).path("canonical_key").asText());
         assertTrue(observationEvidence.path("events_per_second").asDouble()>0);
+        assertEquals("STATIC_ROUTE_CANDIDATES",observationEvidence.path("edgeReconciliation").asText());
+        UUID priorDeployment=UUID.randomUUID();
+        var earlier=new java.util.HashMap<String,Object>(deployment);
+        earlier.put("commit",currentCommit);
+        earlier.put("startedAt",now.minusSeconds(190).toString());
+        assertEquals(200,evidenceRequest(key+"/deployments/"+priorDeployment,earlier,"integration-admin-token").statusCode());
+        String healthPath=key+"/deployments/"+priorDeployment+"/health/"+UUID.randomUUID();
+        var health=Map.of("outcome","GOOD","observedAt",now.minusSeconds(175).toString(),"evidenceKey","release-check");
+        assertEquals(403,evidenceRequest(healthPath,health,API_KEY).statusCode());
+        assertEquals(200,evidenceRequest(healthPath,health,"integration-admin-token").statusCode());
+        assertEquals(200,evidenceRequest(healthPath,health,"integration-admin-token").statusCode());
+        var attested=structuredToolPayload(mcp.tool("incident_context",Map.<String,Object>of("repository",key,
+                "service","revision-service","environment","production","asOf",Instant.now().toString(),"lookbackHours",1)));
+        var knownGood=attested.path("deployments").path(0).path("lastKnownGood");
+        assertEquals("ATTESTED_GOOD",knownGood.path("status").asText(),attested.toString());
+        assertEquals(currentCommit,knownGood.path("commit").asText());
+        assertEquals("release-check",knownGood.path("evidence").asText());
+
         var deniedIncident=other.tool("incident_context",incidentArgs);
         assertTrue(deniedIncident.path("result").path("isError").asBoolean()||deniedIncident.path("error").isObject());
     }

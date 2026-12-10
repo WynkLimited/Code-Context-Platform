@@ -36,8 +36,8 @@ public final class PostgresContractIndexStore {
                    m.index_schema_version,m.extractor_versions::text,m.compatibility_rules_version,m.generator_version,m.generated_at,m.index_hash
             FROM index_generations g JOIN repositories r ON r.id=g.repository_id
             JOIN contract_index_metadata m ON m.generation_id=g.id
-            WHERE g.repository_id=? AND g.id=? AND (g.snapshot_ready OR g.published)
-            """,this::header,repository,generation).stream().findFirst().map(this::readIndex);
+            WHERE g.repository_id=? AND g.id=? AND r.enabled AND g.repository_revision=r.configuration_revision AND %s
+            """.formatted(com.wynk.codecontext.repo.RepositoryStore.COMPLETE_GENERATION_SQL),this::header,repository,generation).stream().findFirst().map(this::readIndex);
     }
 
     public Optional<StoredIndex> isolatedSnapshot(UUID repositoryId, String sha, long configuration, String embeddingFingerprint) {
@@ -47,7 +47,7 @@ public final class PostgresContractIndexStore {
             FROM index_generations g JOIN repositories r ON r.id=g.repository_id
             JOIN contract_index_metadata m ON m.generation_id=g.id
             WHERE g.repository_id=? AND g.commit_sha=? AND g.repository_revision=?
-              AND g.embedding_fingerprint=? AND g.snapshot_ready
+              AND coalesce(g.embedding_fingerprint,g.embedding_metadata->>'mode')=? AND g.snapshot_ready
             ORDER BY g.generation DESC LIMIT 1
             """, this::header, repositoryId, sha, configuration, embeddingFingerprint)
                 .stream().findFirst().map(this::readIndex);

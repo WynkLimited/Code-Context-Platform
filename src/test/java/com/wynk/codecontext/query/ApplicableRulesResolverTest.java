@@ -6,8 +6,11 @@ import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -49,5 +52,32 @@ class ApplicableRulesResolverTest {
         var readmeRules = (List<Map<String, Object>>) readme.get("rules");
         assertEquals(1, readmeRules.size());
         assertEquals("AGENTS.md", readmeRules.getFirst().get("path"));
+    }
+
+    @Test void boundsReadsAndReportsUnavailableSourcesSeparatelyFromAbsentRules() {
+        var reads=new ArrayList<String>();
+        var resolver=new ApplicableRulesResolver(new GitRepositoryManager(null) {
+            @Override
+            public String readFileAtRevision(Path root,String revision,String relativePath,long maxBytes) throws Exception {
+                reads.add(relativePath);
+                if (relativePath.equals("AGENTS.md")) return "root guidance";
+                if (relativePath.equals("src/AGENTS.md")) return "nested guidance";
+                if (relativePath.equals("src/.cursorrules")) throw new IOException("unavailable");
+                throw new NoSuchFileException(relativePath);
+            }
+        });
+        var plain=resolver.resolve(Path.of("."),"a".repeat(40),List.of("src/App.java","src/Other.java"));
+        assertEquals("PARTIAL",plain.get("status"));
+        assertEquals(List.of("src/.cursorrules"),plain.get("unavailablePaths"));
+        assertEquals(1,reads.stream().filter("src/AGENTS.md"::equals).count());
+        var rules=(List<?>) ((Map<?,?>)((List<?>)plain.get("rules")).getFirst()).get("rules");
+        assertEquals("src/AGENTS.md",((Map<?,?>)rules.getFirst()).get("path"));
+
+        reads.clear();
+        var paths=java.util.stream.IntStream.range(0,101).mapToObj(i->"src/"+i+"/nested/App.java").toList();
+        var capped=resolver.resolve(Path.of("."),"a".repeat(40),paths);
+        assertEquals(true,capped.get("truncated"));
+        assertEquals(150,reads.size());
+        assertEquals(150,reads.stream().distinct().count());
     }
 }

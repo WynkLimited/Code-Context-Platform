@@ -31,8 +31,11 @@ kind: Job
 metadata: {name: ollama-model-pull, namespace: code-context}
 spec:
   backoffLimit: 3
+  activeDeadlineSeconds: 1800
   template:
+    metadata: {labels: {app: ollama-model-pull}}
     spec:
+      automountServiceAccountToken: false
       restartPolicy: OnFailure
       containers:
         - name: pull

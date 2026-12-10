@@ -5,8 +5,11 @@ metadata:
   namespace: code-context
 spec:
   backoffLimit: 1
+  activeDeadlineSeconds: 90
   template:
+    metadata: {labels: {app: code-context-preflight}}
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001}
       containers:
@@ -20,7 +23,31 @@ spec:
               test -d /var/lib/code-context/repos
               test -d /var/lib/code-context/scip-inbox
               test -d /var/lib/code-context/scip-outbox
-              echo "preflight mounts and isolation script present"
+              python3 - <<'PYCODE'
+              import json
+              import os
+              import socket
+              from urllib.parse import urlparse
+              from urllib.request import Request, urlopen
+
+              db = urlparse(os.environ["DATABASE_URL"].removeprefix("jdbc:"))
+              with socket.create_connection((db.hostname, db.port or 5432), timeout=5):
+                  pass
+              request = Request(
+                  os.environ["ZOEKT_WEB_SERVER"].rstrip("/")+"/api/search",
+                  data=b'{"Q":"file:code-context-preflight","Opts":{"MaxWallTime":300000000}}',
+                  headers={"Content-Type": "application/json"})
+              with urlopen(request, timeout=5) as response:
+                  if "Result" not in json.load(response):
+                      raise SystemExit("Zoekt search response missing")
+              with urlopen(os.environ["OLLAMA_BASE_URL"].rstrip("/")+"/api/tags", timeout=5) as response:
+                  models = {model["name"] for model in json.load(response)["models"]}
+              if os.environ["EMBEDDING_MODEL"] not in models:
+                  raise SystemExit("configured Ollama embedding model is unavailable")
+              if os.environ.get("GRAPHIFY_ENABLED") == "true" and os.environ["GRAPHIFY_OLLAMA_MODEL"] not in models:
+                  raise SystemExit("configured Graphify model is unavailable")
+              print("preflight dependency endpoints, models and mounts reachable")
+              PYCODE
           envFrom: [{configMapRef: {name: code-context-config}}]
           volumeMounts:
             - {name: repos, mountPath: /var/lib/code-context/repos, readOnly: true}

@@ -45,6 +45,13 @@ public class IndexWebhookController {
     private final Duration maxPayloadAge;
     private final com.wynk.codecontext.repo.GitHubAppAccess appAccess;
 
+    private com.wynk.codecontext.query.ApprovedMetadataPolicy metadataPolicy = new com.wynk.codecontext.query.ApprovedMetadataPolicy();
+
+    @Autowired
+    void setMetadataPolicy(com.wynk.codecontext.query.ApprovedMetadataPolicy metadataPolicy) {
+        this.metadataPolicy=metadataPolicy;
+    }
+
     // Return controlled protocol errors directly. sendError would redispatch a HMAC-authenticated
     // webhook to the API-key-protected /error path and incorrectly replace e.g. 409 with 401.
     @org.springframework.web.bind.annotation.ExceptionHandler(ResponseStatusException.class)
@@ -226,6 +233,7 @@ public class IndexWebhookController {
                 }
                 return response;
             }
+            metadataPolicy.acceptSignedPullFields(repo,revision,number,head,delivery,pull);
             var baseJob=indexing.enqueuePullSnapshot(repo.id(),base,number,"pull:"+delivery+":base");
             var headJob=base.equals(head)?baseJob:indexing.enqueuePullSnapshot(repo.id(),head,number,"pull:"+delivery+":head");
             return Map.of("accepted",true,"state",currentState,"baseJobId",baseJob,"headJobId",headJob);

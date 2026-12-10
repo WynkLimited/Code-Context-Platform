@@ -465,6 +465,28 @@ class RestContractExtractorTest {
                 .stream().map(i -> i.canonicalKey()).collect(java.util.stream.Collectors.toSet()));
     }
 
+    @Test
+    void retainsTypedCallSitesAndEnvironmentVariantsForTheSameContract() throws Exception {
+        Files.writeString(root.resolve("application-prod.yml"),"ledger:\n  url: http://ledger-service:8080\n");
+        Files.writeString(root.resolve("application-staging.yml"),"ledger:\n  url: http://ledger-service:8081\n");
+        Files.writeString(root.resolve("Client.java"),"""
+            package fixture;
+            import org.springframework.web.reactive.function.client.WebClient;
+            class Client {
+                private final WebClient transport=WebClient.builder().baseUrl("${ledger.url}").build();
+                void fetch() { transport.get().uri("/items").retrieve(); }
+                void refresh() { transport.get().uri("/items").retrieve(); }
+            }
+            """);
+        var imports=extractor().extractImports(new RepositoryContext("fixture","clients","a".repeat(40),"main",root));
+        var bound=imports.stream().filter(entry->entry.canonicalKey().equals("rest:ledger-service:GET:/items")).toList();
+        assertEquals(4,bound.size());
+        assertEquals(java.util.Set.of("prod","staging"),bound.stream().map(entry->entry.metadata().get("environment"))
+                .collect(java.util.stream.Collectors.toSet()));
+        assertEquals(java.util.Set.of("fixture.Client#fetch()","fixture.Client#refresh()"),bound.stream().map(entry->entry.metadata().get("callingMethod"))
+                .collect(java.util.stream.Collectors.toSet()));
+    }
+
     private static RestContractExtractor extractor() {
         return new RestContractExtractor(JsonMapper.builder().build());
     }

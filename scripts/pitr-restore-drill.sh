@@ -16,7 +16,8 @@ Required environment:
 
 Optional:
   GIT_MIRROR_PATH       Local mirror path for EXPECTED_REPO_KEY (verifies commit object)
-  ZOEKT_INDEX_ROOT      Zoekt shard root (verifies generation directory presence when set)
+  ZOEKT_INDEX_ROOT      Zoekt shard root
+  EXPECTED_GENERATION   Exact generation UUID to verify when checking Zoekt metadata
   MCP_URL / MCP_BEARER  Authenticated MCP health + symbol probe after restore
   DRY_RUN=1             Print the drill plan without connecting
 EOF
@@ -41,14 +42,12 @@ fi
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
   cat <<EOF
 dry-run PITR drill plan
-  restore_url=$PITR_RESTORE_URL
   target_time=$PITR_TARGET_TIME
   expected_flyway=$EXPECTED_FLYWAY
   expected_repo=$EXPECTED_REPO_KEY
   expected_commit=$EXPECTED_COMMIT
   git_mirror=${GIT_MIRROR_PATH:-unset}
   zoekt_root=${ZOEKT_INDEX_ROOT:-unset}
-  mcp=${MCP_URL:-unset}
 EOF
   exit 0
 fi
@@ -58,10 +57,10 @@ owner="${EXPECTED_REPO_KEY%/*}"
 name="${EXPECTED_REPO_KEY#*/}"
 
 psql --no-password "$TARGET" -v ON_ERROR_STOP=1 \
-  -v flyway="$EXPECTED_FLYWAY" -v owner="$owner" -v name="$name" -v commit="$EXPECTED_COMMIT" <<'SQL'
-CREATE TEMP TABLE pitr_drill_expected(flyway text, owner text, name text, commit_sha text);
+  -v generation="${EXPECTED_GENERATION:-}" -v flyway="$EXPECTED_FLYWAY" -v owner="$owner" -v name="$name" -v commit="$EXPECTED_COMMIT" <<'SQL'
+CREATE TEMP TABLE pitr_drill_expected(flyway text, owner text, name text, commit_sha text, generation text);
 INSERT INTO pitr_drill_expected(flyway, owner, name, commit_sha)
-VALUES (:'flyway', :'owner', :'name', :'commit');
+VALUES (:'flyway', :'owner', :'name', :'commit', :'generation');
 DO $$
 DECLARE
   latest text;
@@ -71,9 +70,10 @@ DECLARE
   expected_owner text;
   expected_name text;
   expected_commit text;
+  expected_generation text;
 BEGIN
-  SELECT e.flyway, e.owner, e.name, e.commit_sha
-    INTO expected_flyway, expected_owner, expected_name, expected_commit
+  SELECT e.flyway, e.owner, e.name, e.commit_sha, e.generation
+    INTO expected_flyway, expected_owner, expected_name, expected_commit, expected_generation
   FROM pitr_drill_expected e;
   SELECT count(*) INTO successful_ranks FROM flyway_schema_history WHERE success;
   IF successful_ranks = 0 THEN
@@ -87,7 +87,8 @@ BEGIN
   FROM repositories r
   JOIN index_generations g ON g.repository_id=r.id AND g.repository_revision=r.configuration_revision
   WHERE r.owner=expected_owner AND r.name=expected_name AND r.enabled
-    AND g.commit_sha=expected_commit AND (g.published OR g.snapshot_ready)
+    AND g.commit_sha=expected_commit
+    AND (expected_generation='' OR g.id=nullif(expected_generation,'')::uuid) AND (g.published OR g.snapshot_ready)
   ORDER BY g.generation DESC LIMIT 1;
   IF generation IS NULL THEN
     RAISE EXCEPTION 'expected commit % for %/% is not published or snapshot-ready', expected_commit, expected_owner, expected_name;
@@ -100,7 +101,21 @@ if [[ -n "${GIT_MIRROR_PATH:-}" ]]; then
 fi
 
 if [[ -n "${ZOEKT_INDEX_ROOT:-}" ]]; then
-  test -d "$ZOEKT_INDEX_ROOT"
+  : "${EXPECTED_GENERATION:?a Zoekt restore check requires the exact generation UUID}"
+  python3 - "$ZOEKT_INDEX_ROOT" "$EXPECTED_REPO_KEY" "$EXPECTED_GENERATION" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+from uuid import UUID
+
+root, repo, generation = sys.argv[1:]
+generation = str(UUID(generation))
+path = Path(root) / f"meta-snapshot-{generation}.json"
+if path.is_symlink() or path.stat().st_size > 4096:
+    raise SystemExit("invalid restored Zoekt generation metadata")
+if json.loads(path.read_text()).get("name") != f"{repo}@{generation}":
+    raise SystemExit("restored Zoekt metadata identifies a different repository or generation")
+PYTHON
 fi
 
 if [[ -n "${MCP_URL:-}" && -n "${MCP_BEARER:-}" ]]; then

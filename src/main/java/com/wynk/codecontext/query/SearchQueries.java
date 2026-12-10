@@ -28,7 +28,7 @@ public class SearchQueries {
     private final JsonMapper json;
 
     public SearchQueries(ZoektSearchService zoekt, RepositoryStore repositories, JdbcTemplate jdbc,
-                         EmbeddingModel embeddings, CodeContextProperties props, JsonMapper json) {
+                         @org.jspecify.annotations.Nullable EmbeddingModel embeddings, CodeContextProperties props, JsonMapper json) {
         this.zoekt = zoekt;
         this.repositories = repositories;
         this.jdbc = jdbc;

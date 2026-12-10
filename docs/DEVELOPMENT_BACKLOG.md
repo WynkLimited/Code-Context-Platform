@@ -1,5 +1,46 @@
 # Development backlog
 
+## Active CCP.md execution scope, December 7
+
+The 33 attached task IDs below govern this iteration. The December 3 CCP-01–25 descriptions below them retain their historical evidence and acceptance criteria. The current verification record is in [implementation progress](IMPLEMENTATION_PROGRESS.md).
+
+| Phase | Task | Confirmed outstanding criterion or carried evidence |
+| --- | --- | --- |
+| 0 | T0.1 | Externally blocked on signed pilot cohort, approvals and recovery objectives. |
+| 0 | T0.2 | Externally blocked on approved historical labels and cohort. Synthetic scorers and precision denominators are verified. |
+| 0 | T0.3 | Historical status reports now point to the active ledger. |
+| 1 | T1.1 | Verified early text, pinned old revisions and core-only publication. Representative push-to-correct-search timing is tracked in T5.1. |
+| 1 | T1.2 | Shared query components exist. SQL still lives in composite methods. Extract while fixing concrete composition defects. |
+| 1 | T1.3 | Mixed-walk truncation and disabled embedding coverage propagate. Canonical payload and deadline consistency remain open across composite tools. |
+| 1 | T1.4 | PostgreSQL and Zoekt budgets exist. A per-statement timeout alone does not cap a multi-statement walk. |
+| 1 | T1.5 | Coalescing and lease fencing have hosted fixtures. Fairness under a hot repository still needs load evidence. |
+| 1 | T1.6 | Legacy protocol compatibility has hosted coverage. Verify delegation and deprecation policy. |
+| 2 | T2.1 | Preserve ranged SCIP, fallback and stack-line lookup. Verify role and signature consistency for all evidence types. |
+| 2 | T2.2 | Classpath-free and dependency-bearing compilation verified locally. Certify the selected pilot builds and automatic producer wiring. |
+| 2 | T2.3 | Generation manifests and refresh exist. Verify warm/cold equivalence across model and indexer changes. |
+| 2 | T2.4 | Signed PR revisions and source change reporting exist. Thin overlay and clean-head equivalence remain distinct acceptance criteria. |
+| 2 | T2.5 | Bind client calls to methods and configured environment-specific targets. Verify serializer and field-use evidence. |
+| 3 | T3.1 | Revision-aware contract and runtime paths have disposable ACL evidence. Verify complete symbol-to-runtime composition and pinned historical links. |
+| 3 | T3.2 | Attested good deployment and directional evidence have disposable verification. Validate field-level reconciliation, coverage and deployed stack/change composition. |
+| 3 | T3.3 | Approved current-head projection enforces caller ACL and excludes stale metadata. Signed ingestion policies and private issue/incident connectors remain open. |
+| 3 | T3.4 | Bounded path lookup, owner-scoped weekly precision, and retirement verified with PostgreSQL. Review-harness ingestion and historical evidence need approved inputs. |
+| 4 | T4.1 | Compiler consumes immutable dependency bundles without running build lifecycles. Cluster-isolated Kotlin, dependency assembly and unattended external SCIP verification remain open. |
+| 4 | T4.2 | Candidate scanner and CodeQL passed after dependency updates. Release still requires approved coverage floor, frozen candidate identity and signing evidence. |
+| 4 | T4.3 | Overlay render and PVC references verified. Staging runner, writable volumes, preflight, rollback and certificate configuration remain open. |
+| 4 | T4.4 | Replica fixture exists. HA, storage and shard topology require agreed SLOs and an operator decision. |
+| 4 | T4.5 | Disposable logical restore and V34 least-privilege migrations passed. Verify the approved baseline inventory, WAL/PITR, whole-store identities and targets. |
+| 4 | T4.6 | Signed receipt to TEXT, successful latency and rule firing verified locally. Representative coverage gauges and alert delivery remain open. |
+| 4 | T4.7 | Reuse hosted controlled GitHub/identity fixtures. Live installation and issuer rotation need approved identities. |
+| 4 | T4.8 | Method, deployment identity, counter and recovery guards have local evidence. Certified registry and Collector inputs require staging. |
+| 4 | T4.9 | Dry-run modes cannot produce a successful execution claim. Run the authorized isolated outage, overload and recovery drills. |
+| 4 | T4.10 | Inspect plans at agreed pilot cardinality. Dataset and workload are outstanding. |
+| 5 | T5.1 | Workload-based per-tool reporting and warmup exclusion verified. Representative workload and signed-push-to-correct-search measurements are outstanding. |
+| 5 | T5.2 | Expansion deferred pending measured gain on the approved benchmark. |
+| 5 | T5.3 | Require exact candidate digest, acceptance artifacts and sign-off. |
+| 5 | T5.4 | Pilot agents and reviewed shadow, adopter and A/B records require agent owners. |
+| 5 | T5.5 | Java/Maven and fallback fixtures exist. Additional supported languages require pilot scope. |
+
+
 Baseline `6d06f09ab012a21b738d539cd9e02ee39470a46d`, December 3, 2026. PRD IDs refer to the [coverage matrix](PRD_COVERAGE_MATRIX.md). Follow the [implementation plan](IMPLEMENTATION_PLAN.md) and record results in the [progress ledger](IMPLEMENTATION_PROGRESS.md). **Open** means engineering or validation can start when listed dependencies are ready. **External** means approved environment, evidence or ownership is needed. **Conditional** applies when the HLD condition is met. Effort is relative and excludes calendar wait.
 
 The release-blocking flag applies to the full launch unless a narrower scope is named. P0 indicates critical correctness, security, data integrity or release gate risk. P1 covers required product functionality or operational evidence. P2 covers optional additions. Gate references point to the [release checklist](RELEASE_CHECKLIST.md). Use the Java 21 commands and disposable-service prerequisites in that checklist.

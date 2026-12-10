@@ -40,21 +40,26 @@ public final class ApplicableRulesResolver {
             out.put("rules", List.of());
             return out;
         }
-        var byPath = new LinkedHashMap<String, Map<String, Object>>();
-        for (String candidate : ROOT_CANDIDATES) {
-            readRule(root, commit, candidate, "", byPath);
-        }
-        for (String path : changedPaths) {
-            if (path == null || path.isBlank() || path.contains("..")) continue;
+        var candidates=new LinkedHashMap<String,String>();
+        ROOT_CANDIDATES.forEach(path -> candidates.put(path,""));
+        boolean truncated=changedPaths.size()>100;
+        var selectedPaths=changedPaths.stream().filter(path -> path!=null&&!path.isBlank())
+                .distinct().limit(100).toList();
+        for (String path : selectedPaths) {
+            if (List.of(path.split("/")).contains("..")) continue;
             for (String directory : parentDirectories(path)) {
                 for (String name : NESTED_NAMES) {
-                    String candidate = directory.isEmpty() ? name : directory + "/" + name;
-                    readRule(root, commit, candidate, directory, byPath);
+                    String candidate=directory+"/"+name;
+                    if(candidates.size()<150 || candidates.containsKey(candidate)) candidates.putIfAbsent(candidate,directory);
+                    else truncated=true;
                 }
             }
         }
+        var byPath = new LinkedHashMap<String,Map<String,Object>>();
+        var unavailable=new ArrayList<String>();
+        candidates.forEach((path,scope) -> readRule(root,commit,path,scope,byPath,unavailable));
         var applicable = new ArrayList<Map<String, Object>>();
-        for (String path : changedPaths) {
+        for (String path : selectedPaths) {
             if (path == null || path.isBlank()) continue;
             var matched = selectForPath(path, byPath);
             var row = new LinkedHashMap<String, Object>();
@@ -63,16 +68,16 @@ public final class ApplicableRulesResolver {
             row.put("status", matched.isEmpty() ? "NO_APPLICABLE_RULE" : "APPLICABLE_RULES");
             applicable.add(row);
         }
-        out.put("status", byPath.isEmpty() ? "NO_INSTRUCTION_FILES" : "COMPLETE");
+        out.put("status", truncated || !unavailable.isEmpty() ? "PARTIAL" : byPath.isEmpty() ? "NO_INSTRUCTION_FILES" : "COMPLETE");
+        out.put("unavailablePaths", unavailable);
         out.put("catalogue", List.copyOf(byPath.values()));
-        out.put("rules", applicable.subList(0, Math.min(100, applicable.size())));
-        out.put("truncated", applicable.size() > 100);
+        out.put("rules", applicable);
+        out.put("truncated", truncated);
         return out;
     }
 
     private void readRule(Path root, String commit, String candidate, String scopePrefix,
-                          Map<String, Map<String, Object>> byPath) {
-        if (byPath.containsKey(candidate)) return;
+                          Map<String, Map<String, Object>> byPath,List<String> unavailable) {
         try {
             String content = git.readFileAtRevision(root, commit, candidate, 262_144);
             if (content == null || content.isBlank()) return;
@@ -83,8 +88,10 @@ public final class ApplicableRulesResolver {
             row.put("contentSha256", sha256(content));
             row.put("excerpt", excerpt(content));
             byPath.put(candidate, row);
-        } catch (Exception missing) {
-            // absent or unreadable instruction files are not applicable
+        } catch (java.nio.file.NoSuchFileException absent) {
+            // The pinned tree has no instruction at this path.
+        } catch (Exception failure) {
+            unavailable.add(candidate);
         }
     }
 

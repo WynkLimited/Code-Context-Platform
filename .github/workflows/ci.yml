@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_candidate:
+        description: Publish and sign the exact scanned candidate from main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,17 +36,21 @@ jobs:
       DATABASE_USER: code_context
       DATABASE_PASSWORD: integration_test_password
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Install Protobuf compiler required by regression tests
+      - name: Install pinned Protobuf compiler for regression tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y protobuf-compiler
-          protoc --version
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ccp-protobuf"
+          curl -fLsS --retry 3 https://github.com/protocolbuffers/protobuf/releases/download/v33.1/protoc-33.1-linux-x86_64.zip -o "$RUNNER_TEMP/protoc.zip"
+          echo "f3340e28a83d1c637d8bafdeed92b9f7db6a384c26bca880a6e5217b40a4328b  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/ccp-protobuf"
+          "$RUNNER_TEMP/ccp-protobuf/bin/protoc" --version
+          echo "$RUNNER_TEMP/ccp-protobuf/bin" >> "$GITHUB_PATH"
       - name: Install pinned Kotlin compiler
         run: |
           mkdir -p target
@@ -53,11 +62,47 @@ jobs:
         run: |
           mkdir -p target
           set -o pipefail
-          mvn --batch-mode --no-transfer-progress test 2>&1 | tee target/unit-tests-maven.log
+          mvn --batch-mode --no-transfer-progress \
+            org.jacoco:jacoco-maven-plugin:0.8.14:prepare-agent test \
+            org.jacoco:jacoco-maven-plugin:0.8.14:report 2>&1 | tee target/unit-tests-maven.log
+      - name: Verify coverage evidence and enforce the approved release floor
+        env:
+          MIN_LINE_COVERAGE: ${{ vars.CCP_MIN_LINE_COVERAGE }}
+          PUBLISH_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_candidate }}
+        run: |
+          python3 - <<'PYCODE'
+          import os
+          import xml.etree.ElementTree as ET
+          report = ET.parse("target/site/jacoco/jacoco.xml").getroot()
+          counter = report.find("counter[@type='LINE']")
+          if counter is None:
+              raise SystemExit("missing JaCoCo line coverage")
+          covered = int(counter.attrib["covered"])
+          total = covered + int(counter.attrib["missed"])
+          if total == 0:
+              raise SystemExit("missing measured Java lines")
+          coverage = covered / total
+          print(f"Java line coverage {coverage:.2%} ({covered}/{total})")
+          raw_floor = os.getenv("MIN_LINE_COVERAGE")
+          if not raw_floor:
+              if os.getenv("PUBLISH_CANDIDATE") == "true":
+                  raise SystemExit("release requires repository variable CCP_MIN_LINE_COVERAGE")
+          else:
+              floor = float(raw_floor)
+              if not 0 < floor <= 1 or coverage < floor:
+                  raise SystemExit(f"Java line coverage misses the configured floor of {floor:.2%}")
+          PYCODE
       - name: Backup and restore script regression tests
         run: |
           set -o pipefail
           python3 -m unittest discover -s scripts/tests -v 2>&1 | tee target/script-tests.log
+      - name: Verify Prometheus alert rules
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/deploy/prometheus,target=/rules,readonly" \
+            --workdir /rules --entrypoint /bin/promtool \
+            'prom/prometheus:v3.9.1@sha256:1f0f50f06acaceb0f5670d2c8a658a599affe7b0d8e78b898c1035653849a702' \
+            test rules alerts.test.yaml
       - name: Verify unit and regression reports
         run: |
           python3 - <<'PY'
@@ -97,7 +142,7 @@ jobs:
       - name: Start pinned Zoekt service and indexer
         run: |
           set -euo pipefail
-          image=ghcr.io/sourcegraph/zoekt:0.0.0-20261026142308-e8242d26df19
+          image=ghcr.io/sourcegraph/zoekt:0.0.0-20261209204717-f1cdc96a6912@sha256:0ef05ce45089f2849d5fa76e47bd5efb886617dcb0e31717b8825c129ba0a4ec
           mkdir -p "$RUNNER_TEMP/zoekt-index"
           docker pull "$image"
           docker create --name zoekt-tools --entrypoint /bin/true "$image"
@@ -168,7 +213,7 @@ jobs:
           docker pull 'eclipse-temurin:21-jdk-noble@sha256:dc333cdac241f073941f043792f2a2f9b790bfe7cd98ef2843c08880986708de'
           bash scripts/ci/verify-scip-producer-e2e.sh | tee target/scip-producer-e2e.log
           grep -q SCIP_PRODUCER_E2E_OK target/scip-producer-e2e.log
-      - name: PostgreSQL V1-V32 shared-library impact integration
+      - name: PostgreSQL V1-V34 shared-library impact integration
         run: |
           set -o pipefail
           mvn --batch-mode --no-transfer-progress -Ppostgres-integration verify 2>&1 | tee target/postgres-integration-maven.log
@@ -397,11 +442,12 @@ jobs:
           } > target/acceptance-run-metadata.txt
       - name: Publish test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: java-and-postgres-test-reports
           path: |
             target/surefire-reports/**
+            target/site/jacoco/**
             target/failsafe-reports/**
             target/*-maven.log
             target/restore-drill.log
@@ -411,3 +457,109 @@ jobs:
             target/lease-process-logs/**
             target/replica-process-logs/**
           if-no-files-found: warn
+
+  sast:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          languages: java-kotlin
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          output: sarif
+      - name: Reject outstanding CodeQL errors
+        run: |
+          python3 - <<'PYCODE'
+          import json
+          from pathlib import Path
+          reports = list(Path("sarif").rglob("*.sarif"))
+          if not reports:
+              raise SystemExit("CodeQL report missing")
+          for path in reports:
+              for run in json.loads(path.read_text())["runs"]:
+                  rules = {rule["id"]: rule for rule in run["tool"]["driver"]["rules"]}
+                  for result in run.get("results", []):
+                      rule = rules.get(result["ruleId"], {})
+                      level = result.get("level", rule.get("defaultConfiguration", {}).get("level"))
+                      if level == "error" or float(rule.get("properties", {}).get("security-severity", 0) or 0) >= 7:
+                          raise SystemExit("Blocking CodeQL finding in " + result["ruleId"])
+          PYCODE
+
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Scan dependency manifests and tracked source for secrets
+        env:
+          # Scan checked-in manifests here. Resolved transitives are scanned in the packed image below.
+          TRIVY_OFFLINE_SCAN: 'true'
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
+        with:
+          scan-type: fs
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - name: Build candidate once
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "ccp-candidate:$GITHUB_SHA" .
+      - name: Scan runtime packages and embedded dependencies
+        env:
+          TRIVY_OFFLINE_SCAN: 'true'
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
+        with:
+          image-ref: ccp-candidate:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - name: Generate CycloneDX SBOM for the scanned image
+        env:
+          TRIVY_OFFLINE_SCAN: 'true'
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
+        with:
+          image-ref: ccp-candidate:${{ github.sha }}
+          format: cyclonedx
+          output: sbom.cdx.json
+      - name: Save image for the requested release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_candidate && github.ref == 'refs/heads/main'
+        run: docker save "ccp-candidate:$GITHUB_SHA" -o candidate.tar
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ github.sha }}
+          path: |
+            sbom.cdx.json
+            candidate.tar
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_candidate && github.ref == 'refs/heads/main'
+    needs: [java-tests, sast, candidate]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-${{ github.sha }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
+      - name: Publish, sign and attest the scanned image digest
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker load -i candidate.tar
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "ccp-candidate:$GITHUB_SHA")" = "$GITHUB_SHA"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "ccp-candidate:$GITHUB_SHA" "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          ref="$(docker inspect -f '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")"
+          [[ "$ref" == "$image@sha256:"* ]]
+          cosign sign --yes "$ref"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$ref"
+          printf 'Signed candidate `%s`\n' "$ref" >> "$GITHUB_STEP_SUMMARY"

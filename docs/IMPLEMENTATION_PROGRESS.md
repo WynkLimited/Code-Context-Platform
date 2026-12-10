@@ -1,5 +1,41 @@
 # Development progress
 
+## Current execution checkpoint, December 7, 2026
+
+Baseline main `e0d2649`. Verified GitHub run 47186125079 concluded success on `f895a5aa22c9cbc22afcf2af89df7fcf50b4f972`. The merge baseline differs from that source in two Markdown files. The hosted fixture closure below is historical. It covered 407 units, 21 PostgreSQL integrations, 13 script tests, SCIP production and logical restore. It does not establish all 33 task acceptance criteria.
+
+**Task reconciliation at entry.** COMPLETE_VERIFIED at whole-task scope: none asserted without all listed acceptance evidence. EXTERNALLY_BLOCKED: T0.1, T4.4, T4.7, T4.10, T5.2, T5.3, T5.4, T5.5. MISSING: T4.2. PARTIAL: T0.2, T0.3, T1.1–T1.6, T2.1–T2.5, T3.1–T3.4, T4.1, T4.3, T4.5, T4.6, T4.8, T4.9, T5.1. Exact outstanding criteria are beside each ID in the existing backlog.
+
+**Checkpoint.** Real PostgreSQL 17 graph regression passed on the working tree. It exercises two contract hops with equal symbol names across repos, reverse traversal, preserved confidence, missing materialized links and denied intermediate access. Runtime and core-only changes are in progress. Next verify migration, telemetry and core-only publication, then operational and release gates. Production decision remains **NO-GO**.
+
+
+## December 10 feature branch checkpoints
+
+Branch `codex/ccp-prd-completion`. **Production verdict NO-GO.**
+
+| Scope | Development and verification checkpoint |
+| --- | --- |
+| T0.2–T0.3 | Synthetic scorecards now expose impact/review precision and sample denominators. Root status documents refer to this ledger. Approved historical corpus and owner sign-off remain open. |
+| T1.1, T1.3, T3.1 | Core-only publish and retained SHA verified on PostgreSQL 17 with Zoekt. Static and observed paths enforce repository authorization and use each hop's revision. Run `f1916e9` established 409 unit passes. |
+| T3.2–T3.4, T4.8 | Runtime health events, route method, recovery, pinned metadata and bounded rule lookup have implementations. Disposable PostgreSQL verified recovery across environments, denied metadata, and stale PR-head exclusion. Live telemetry coverage, confirmed-link denominator, approved private metadata sources and per-rule feedback remain open. |
+| T2.2, T4.1 | Both classpath-free and dependency-bearing SCIP production passed in a pinned, network-disabled runner. Dependency inputs come from approved builds and carry content fingerprints. Cluster runner and build-matrix certification remain open. |
+| T4.2 | SAST, dependency/secret/image scans, CycloneDX generation, configurable coverage checks and digest-signing workflow are in CI. [Run 48531510792](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48531510792) at `0c7410b` passed CodeQL and blocked the candidate on high-severity image findings. `be46c2c` updated Zoekt and the runtime inputs. [CI 48533104120](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48533104120) still blocks image promotion. Release credentials, approved coverage floor and exact signed digest are outstanding. |
+| T4.3–T4.5 | All three Kustomize overlays render with resolved PVC references. No cluster deployment was performed. A populated V34 logical dump/restore passed locally, including the pre-mutation pgvector witness. WAL/PITR, whole-environment storage and authenticated restored search, and supported upgrade baselines need environment evidence. |
+| T4.6, T5.1 | Signed receipt-to-TEXT-ready timing recorded and tested with authenticated MCP. Successful per-tool latency uses its own timer. The HLD p95s remain unverified on representative load. |
+| Other tasks | The backlog records exact remaining criteria, including hot-repository scheduling fairness, thin PR-overlay equivalence, REST/Kafka field evidence, availability, live ingress, overload, evaluation and rollout. |
+
+The local run after correcting the V34 fixture expectation and portable SCIP runner passed four selected service-backed cases, including signed push and the populated semantic/impact fixture. A broader earlier run failed on the superseded migration assertion and the restore-fixture handoff that depended on it. The patched Zoekt digest indexed and served a real Git fixture. Python script tests passed 17 cases, including workload selection, worker-session reuse, and warmup exclusion. Exact candidate checks remain separate from local fixture results.
+
+The newer local RCA and graph batch passed two PostgreSQL-backed cases on patched Zoekt. It verified absent versus attested deployment health, idempotent attestation, and revision-scoped traffic traversal. A broader run using the Docker indexer encountered snapshot timeout and concurrent mirror cleanup while resetting a later fixture. Fixture reset now fences new jobs and waits for active repo leases before deleting mirrors. Full suite re-verification remains open.
+
+The hosted image scan on `be46c2c` identified remaining libc, Guava and Plexus findings after the Zoekt update. The fixes are in `852f8c2`. The patched Maven resolver, Java HTTP client, rule and metrics suite passed 19 local cases. [CI for the patched dependency checkpoint](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48534221597) is the exact scan gate to inspect.
+
+[Hosted CI 48535630268](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48535630268) passed on exact commit `387080f65952e17226bac083de4db7d20412520a`. It ran 411 Java unit tests, 26 PostgreSQL integration cases and 17 script tests, with zero failures, errors or skips in those suites. SCIP passed with and without dependencies. The populated logical restore, candidate image security scan, CodeQL and Prometheus rule tests passed. Java line coverage was 55.34%. The optional image publication job was skipped. The later [run at 33ce621](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48536371606) stopped Java acceptance when apt could not locate protoc. Its candidate scan and CodeQL passed. CI now uses the upstream checksum-pinned Protobuf archive including well-known types.
+
+Later local checkpoints passed 412 Java unit tests and seven targeted service integrations. Eleven focused cases passed on `9203e32` for retained generation selection, contract evidence, mixed graph direction, caller-chain bounds and last-known-good deployment selection. Two follow-up PostgreSQL cases verified that a reclaimed indexing attempt can reuse its exact staged text shard and that graph direction still selects authorized revision-bound facts. Signed PR projection passed ten targeted tests and stays off unless the repository and fields are approved. Rule ownership, weekly precision and retirement passed real PostgreSQL tests.
+
+**Next checkpoint.** Confirm mandatory CI on the final feature-branch SHA. Outstanding engineering includes unattended Kubernetes analyzers, complete HTTP wrapper and gateway resolution, deployed stack and mixed impact composition, and remaining upgrade/overload acceptance. Production gates also need the signed pilot scope, representative workloads and approved release/identity infrastructure.
+
 ## Hosted CCP-01–25 development closure — December 4, 2026
 
 **Internally executable development: CLOSED on hosted green. Production readiness: NO-GO until staging/real-environment acceptance.**

@@ -43,7 +43,9 @@ public class PlatformMetrics {
         this.cleanupFailed = Counter.builder("ccp_cleanup_outbox_failed").register(registry);
         this.textReady = Counter.builder("ccp_text_ready_total").register(registry);
         this.mcpLatency = Timer.builder("ccp_mcp_tool_latency_seconds").register(registry);
-        this.textReadyLag = Timer.builder("ccp_push_to_text_ready_seconds").register(registry);
+        this.textReadyLag = Timer.builder("ccp_push_to_text_ready_seconds")
+                .serviceLevelObjectives(Duration.ofSeconds(15),Duration.ofSeconds(30),Duration.ofSeconds(60),Duration.ofSeconds(120))
+                .publishPercentileHistogram().register(registry);
     }
 
     public void indexClaimed() { indexClaimed.increment(); }
@@ -65,6 +67,12 @@ public class PlatformMetrics {
         if (error) mcpErrors.increment();
         String toolLabel = sanitizeTool(tool);
         String outcomeLabel = sanitizeOutcome(error ? "ERROR" : outcome);
+        if (sample!=null && ("COMPLETE".equals(outcomeLabel) || "NO_MATCHES".equals(outcomeLabel))) {
+            sample.stop(Timer.builder("ccp_mcp_success_latency_seconds")
+                    .tag("tool",toolLabel)
+                    .serviceLevelObjectives(Duration.ofMillis(100),Duration.ofMillis(200),Duration.ofMillis(300),Duration.ofSeconds(1))
+                    .publishPercentileHistogram().register(registry));
+        }
         Counter.builder("ccp_mcp_tool_outcomes_total")
                 .tag("tool", toolLabel)
                 .tag("outcome", outcomeLabel)
@@ -105,7 +113,8 @@ public class PlatformMetrics {
         String normalized = outcome.trim().toUpperCase(Locale.ROOT);
         if (OUTCOMES.contains(normalized)) return normalized;
         if (normalized.contains("PARTIAL")) return "PARTIAL";
-        if (normalized.contains("INCOMPLETE") || normalized.contains("NOT_INDEXED") || normalized.contains("UNAVAILABLE"))
+        if (normalized.contains("INCOMPLETE") || normalized.contains("NOT_INDEXED") || normalized.contains("NOT_READY") || normalized.contains("DISABLED")
+                || normalized.contains("UNAVAILABLE") || normalized.contains("STALE"))
             return "UNAVAILABLE";
         if (normalized.contains("FAIL") || normalized.contains("ERROR")) return "FAILED";
         if (normalized.contains("NO_MATCH")) return "NO_MATCHES";

@@ -18,13 +18,19 @@ watchdog=""
 cleanup() {
   if [[ -n "$watchdog" ]]; then kill "$watchdog" 2>/dev/null || true; fi
   if [[ -s "$cid_file" ]]; then
-    read -r container < "$cid_file"
+    container="$(cat "$cid_file")"
     [[ "$container" =~ ^[a-f0-9]{64}$ ]] && docker kill "$container" >/dev/null 2>&1 || true
   fi
   if [[ -n "$runner" ]]; then wait "$runner" 2>/dev/null || true; fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
+deps=()
+if [[ -n "${SCIP_DEPENDENCIES:-}" ]]; then
+  dep_dir="$(cd "$SCIP_DEPENDENCIES" && pwd -P)"
+  deps=(--mount "type=bind,source=$dep_dir,target=/dependencies,readonly"
+        --env 'CCP_SCIP_DEPENDENCY_CLASSPATH=/dependencies/*')
+fi
 docker run --rm --cidfile "$cid_file" --pull=never --read-only --network none \
   --cap-drop=ALL --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 768m --pids-limit 96 \
@@ -32,7 +38,7 @@ docker run --rm --cidfile "$cid_file" --pull=never --read-only --network none \
   --mount "type=bind,source=$source_dir,target=/source,readonly" \
   --mount "type=bind,source=$tool_dir,target=/scip-tools,readonly" \
   --mount "type=bind,source=$generator,target=/generate-scip-java.sh,readonly" \
-  --mount "type=bind,source=$work,target=/artifact" --workdir /source \
+  --mount "type=bind,source=$work,target=/artifact" --workdir /source ${deps[@]+"${deps[@]}"} \
   "$image" /bin/bash -c 'ulimit -f 32768; exec /bin/bash /generate-scip-java.sh /scip-tools /artifact/index.scip "$@"' -- "$@" &
 runner="$!"
 (
@@ -41,7 +47,7 @@ runner="$!"
   trap 'kill "$sleeper" 2>/dev/null || true; exit 0' TERM INT
   wait "$sleeper"
   if [[ -s "$cid_file" ]]; then
-    read -r container < "$cid_file"
+    container="$(cat "$cid_file")"
     [[ "$container" =~ ^[a-f0-9]{64}$ ]] && docker kill "$container" >/dev/null 2>&1 || true
   fi
 ) &
@@ -50,10 +56,9 @@ set +e
 wait "$runner"
 status=$?
 set -e
-if [[ ! -s "$work/index.scip" ]]; then
+if [[ "$status" != 0 || ! -s "$work/index.scip" ]]; then
   echo "isolated scip-java produced no artifact (exit=$status)" >&2
-  exit "${status:-1}"
+  exit 1
 fi
 cp "$work/index.scip" "$output"
-# Prefer a successful artifact over a non-zero docker wrapper status (watchdog/race).
 exit 0

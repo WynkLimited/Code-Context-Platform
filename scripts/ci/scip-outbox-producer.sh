@@ -14,8 +14,8 @@ Required environment:
   SCIP_SOURCE_ROOT      Checked-out repository root at the requested commit
 
 Optional:
-  SCIP_JAVA_FILES       Space-separated relative .java paths (default: discover src/main/java/**/*.java, max 64)
-  SCIP_MAVEN_LOCAL_REPO Local Maven repository for dependency resolution (default: \$HOME/.m2/repository)
+  SCIP_JAVA_FILES       Space-separated relative .java paths (default: discover src/main/java/**/*.java, max 4096)
+  SCIP_DEPENDENCIES    Trusted immutable compile-classpath bundle (JARs from the exact approved build)
   DRY_RUN=1             Print planned actions without executing the indexer
 EOF
 }
@@ -46,25 +46,24 @@ digest_cmd() {
   fi
 }
 
-blob_sha() {
-  local path="$1"
-  git -C "$source_root" rev-parse "HEAD:$path"
-}
-
 for request in "${requests[@]}"; do
   repo_dir="$(dirname "$request")"
   repo_uuid="$(basename "$repo_dir")"
   commit="$(basename "$request" .request.json)"
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "skip invalid commit in $request" >&2; continue; }
+  [[ "$repo_uuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "skip invalid commit in $request" >&2; continue; }
 
   files=()
   if [[ -n "${SCIP_JAVA_FILES:-}" ]]; then
     # shellcheck disable=SC2206
-    files=($SCIP_JAVA_FILES)
+    read -r -a files <<< "$SCIP_JAVA_FILES"
   else
-    while IFS= read -r line; do
-      [[ -n "$line" ]] && files+=("$line")
-    done < <(cd "$source_root" && find src/main/java -type f -name '*.java' 2>/dev/null | head -64)
+    while IFS= read -r -d '' path; do
+      [[ "$path" == *.java ]] && files+=("$path")
+      if (( ${#files[@]} > 4096 )); then
+        echo "Java source set exceeds the runner limit" >&2
+        exit 2
+      fi
+    done < <(git -C "$source_root" ls-tree -rz --name-only "$commit" -- src/main/java)
   fi
   if [[ ${#files[@]} -eq 0 ]]; then
     echo "no java sources for $repo_uuid@$commit" >&2
@@ -88,64 +87,30 @@ for request in "${requests[@]}"; do
     continue
   fi
 
-  module_identity="unresolved"
   dependency_fingerprint="classpath-free"
-  classpath_export=""
-  if [[ -f "$source_root/pom.xml" ]] && command -v mvn >/dev/null 2>&1; then
-    local_repo="${SCIP_MAVEN_LOCAL_REPO:-$HOME/.m2/repository}"
-    cp_file="$(mktemp)"
-    deps_file="$(mktemp)"
-    set +e
-    (
-      cd "$source_root"
-      mvn -B -q -DskipTests \
-        -Dmaven.repo.local="$local_repo" \
-        org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath \
-        -Dmdep.outputFile="$cp_file" \
-        -Dmdep.pathSeparator=: \
-        org.apache.maven.plugins:maven-dependency-plugin:3.6.1:list \
-        -DincludeScope=compile \
-        -DoutputFile="$deps_file" \
-        -DoutputAbsoluteArtifactFilename=true
-    )
-    mvn_status=$?
-    set -e
-    if [[ $mvn_status -eq 0 && -s "$cp_file" ]]; then
-      classpath_export="$(tr -d '\n' < "$cp_file")"
-      module_identity="$(python3 - <<'PY' "$source_root/pom.xml"
-import re,sys
-text=open(sys.argv[1],encoding='utf-8').read()
-def tag(name):
-    m=re.search(rf'<{name}>([^<]+)</{name}>', text)
-    return m.group(1).strip() if m else ''
-print(':'.join(x for x in (tag('groupId'),tag('artifactId'),tag('version')) if x) or 'maven-module')
-PY
+  if [[ -n "${SCIP_DEPENDENCIES:-}" ]]; then
+    dependency_fingerprint="$(python3 - "$SCIP_DEPENDENCIES" <<'PYTHON'
+import hashlib
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve(strict=True)
+entries = sorted(root.iterdir())
+if not entries or len(entries) > 512:
+    raise SystemExit("expected between 1 and 512 compile dependencies")
+total = 0
+digest = hashlib.sha256()
+for item in entries:
+    if item.is_symlink() or not item.is_file() or not item.name.endswith(".jar") or ":" in item.name or "\n" in item.name:
+        raise SystemExit("invalid dependency bundle member")
+    total += item.stat().st_size
+    if total > 1024 * 1024 * 1024:
+        raise SystemExit("dependency bundle exceeds one GiB")
+    with item.open("rb") as stream:
+        digest.update(hashlib.file_digest(stream, "sha256").digest())
+print(digest.hexdigest())
+PYTHON
 )"
-      dependency_fingerprint="$(python3 - <<'PY' "$deps_file" "$commit"
-import hashlib,re,sys
-path,commit=sys.argv[1],sys.argv[2]
-rows=[]
-for line in open(path,encoding='utf-8'):
-    line=line.strip()
-    if not line or line.startswith('The following') or line.startswith(' ')==False and ':' not in line:
-        # dependency:list lines look like: group:artifact:jar:version:scope
-        pass
-    m=re.match(r'^([\w.-]+):([\w.-]+):([\w.-]+):([^:\s]+)(?::(\w+))?$', line)
-    if not m:
-        m=re.search(r'([\w.-]+):([\w.-]+):([\w.-]+):([^:\s]+)(?::(\w+))?', line)
-    if m:
-        rows.append(':'.join(m.group(i) for i in range(1,5)))
-rows=sorted(set(rows))
-h=hashlib.sha256()
-h.update(commit.encode())
-for row in rows:
-    h.update(b'\n'); h.update(row.encode())
-print(h.hexdigest() if rows else 'classpath-free')
-PY
-)"
-      export CCP_SCIP_DEPENDENCY_CLASSPATH="$classpath_export"
-    fi
-    rm -f "$cp_file" "$deps_file"
   fi
 
   tmp="$(mktemp)"
@@ -156,27 +121,41 @@ PY
   )
   status=$?
   set -e
-  if [[ ! -s "$tmp" ]]; then
+  if [[ "$status" != 0 || ! -s "$tmp" ]]; then
     echo "producer failed for $repo_uuid@$commit (exit=$status)" >&2
     rm -f "$tmp"
-    exit "${status:-1}"
+    exit 1
   fi
-  cp "$tmp" "$artifact"
-  rm -f "$tmp"
-  sha="$(digest_cmd "$artifact")"
+  artifact_temp="$(mktemp "$dest_dir/.artifact-XXXXXX")"
+  mv "$tmp" "$artifact_temp"
+  sha="$(digest_cmd "$artifact_temp")"
 
-  blobs_json="{"
-  first=1
-  for path in "${files[@]}"; do
-    blob="$(blob_sha "$path")"
-    if [[ $first -eq 0 ]]; then blobs_json+=","; fi
-    first=0
-    blobs_json+=$(printf '"%s":"%s"' "$path" "$blob")
-  done
-  blobs_json+="}"
+  manifest_temp="$(mktemp "$dest_dir/.manifest-XXXXXX")"
+  python3 - "$manifest_temp" "$commit" "$sha" "$dependency_fingerprint" "$source_root" "${files[@]}" <<'PYTHON'
+import json
+import subprocess
+import sys
+from pathlib import Path
 
-  cat > "$manifest" <<EOF
-{"commit":"$commit","scipJavaVersion":"0.14.2","sha256":"$sha","blobs":$blobs_json,"producer":"scip-outbox-producer","moduleIdentity":"$module_identity","dependencyFingerprint":"$dependency_fingerprint","compilerVersion":"temurin-21","indexerVersion":"scip-java-0.14.2"}
-EOF
-  echo "published inbox artifact $artifact sha256=$sha module=$module_identity deps=$dependency_fingerprint"
+manifest, commit, digest, deps, source, *files = sys.argv[1:]
+root = Path(source)
+blobs = {}
+for path in files:
+    candidate = root / path
+    if candidate.is_symlink() or not candidate.resolve().is_relative_to(root):
+        raise SystemExit("invalid source path")
+    blob = subprocess.check_output(["git", "rev-parse", f"{commit}:{path}"], cwd=root, text=True).strip()
+    actual = subprocess.check_output(["git", "hash-object", "--no-filters", "--", path], cwd=root, text=True).strip()
+    if blob != actual:
+        raise SystemExit("source bytes do not match the requested Git object")
+    blobs[path] = blob
+data = dict(commit=commit, scipJavaVersion="0.14.2", sha256=digest, blobs=blobs,
+            producer="scip-outbox-producer", moduleIdentity="source-checkout", dependencyFingerprint=deps,
+            compilerVersion="temurin-21", indexerVersion="scip-java-0.14.2")
+Path(manifest).write_text(json.dumps(data) + "\n", encoding="utf-8")
+PYTHON
+  chmod 0644 "$artifact_temp" "$manifest_temp"
+  mv -f "$artifact_temp" "$artifact"
+  mv -f "$manifest_temp" "$manifest"
+  echo "published inbox artifact $artifact sha256=$sha deps=$dependency_fingerprint"
 done

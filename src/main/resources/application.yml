@@ -70,6 +70,7 @@ code-context:
   # CCP-25 fail-closed provider metadata. Empty allowlists keep all fields withheld.
   provider-metadata:
     enabled: ${CODE_CONTEXT_PROVIDER_METADATA_ENABLED:false}
+    approved-repositories: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_REPOSITORIES:}
     approved-pull-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_PULL_FIELDS:}
     approved-issue-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_ISSUE_FIELDS:}
     approved-review-fields: ${CODE_CONTEXT_PROVIDER_METADATA_APPROVED_REVIEW_FIELDS:}
