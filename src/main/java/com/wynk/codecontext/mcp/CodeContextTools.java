@@ -286,7 +286,7 @@ public class CodeContextTools {
         var queryResult=ToolDeadline.withStatementTimeout(jdbc,Duration.ofMillis(250),() -> {
             var mixed=mixedGraph.traverse(team(),repo.id(),revision.generation(),revision.commit(),symbol,dir,hopLimit);
             return java.util.Map.of(
-                    "rows",graph.neighborRows(repo,revision.generation(),symbol),
+                    "rows",graph.neighborRows(repo,revision.generation(),symbol,dir),
                     "precise",symbols.scipEvidence(revision.generation(),symbol,false),
                     "mixed",mixedGraph.toPayload(mixed));
         });
@@ -645,7 +645,7 @@ public class CodeContextTools {
         result.put("ownershipTruncated",ownership.size()>100);
         result.put("applicableRules",applicableRules.resolve(Path.of(repo.mirrorPath()),head.commit(),paths));
         result.put("ruleCatalogueHints",ruleCatalogue==null?List.of():ruleCatalogue.hintsForPaths(team(),paths));
-        result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(team(),repo.id(),providerRevision,pullNumber,head.commit()));
+        result.put("providerMetadata",metadataPolicy.projectPullRequestMetadata(team(),repo,providerRevision,pullNumber,head.commit()));
         return result;
     }
 

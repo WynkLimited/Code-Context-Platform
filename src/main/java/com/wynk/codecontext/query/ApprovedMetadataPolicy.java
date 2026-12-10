@@ -50,8 +50,33 @@ public class ApprovedMetadataPolicy {
         this.store = store;
     }
 
+    @Value("${code-context.provider-metadata.approved-repositories:}")
+    private String approvedRepositories="";
+
+    public void acceptSignedPullFields(com.wynk.codecontext.model.RepositoryRecord repo,long revision,long pullNumber,
+                                       String commit,java.util.UUID delivery,tools.jackson.databind.JsonNode pull) {
+        if(!enabled || store==null || approvedPullFields.isEmpty()
+                || !parse(approvedRepositories).contains(repo.key().toLowerCase(Locale.ROOT))) return;
+        // The caller holds the repository row lock and the accepted PR state in the same transaction.
+        var fields=new LinkedHashMap<String,String>();
+        for(String name:approvedPullFields) {
+            if(!name.equals("title") && !name.equals("body") && !name.equals("state")) continue;
+            var value=pull.path(name);
+            if(value.isTextual() && value.asText().length()<=8192 && value.asText().indexOf(0)<0)
+                fields.put(name,value.asText());
+        }
+        store.replaceSignedPullFields(repo.id(),revision,pullNumber,commit,delivery,fields);
+    }
+
     public Map<String, Object> projectPullRequestMetadata(Long pullNumber) {
         return projectPullRequestMetadata(null, null, pullNumber);
+    }
+
+    public Map<String,Object> projectPullRequestMetadata(String team,com.wynk.codecontext.model.RepositoryRecord repo,
+                                                         Long revision,Long pullNumber,String headCommit) {
+        if(enabled && !parse(approvedRepositories).contains(repo.key().toLowerCase(Locale.ROOT)))
+            return withheldEnvelope(pullNumber,null,"REPOSITORY_POLICY_MISSING");
+        return projectPullRequestMetadata(team,repo.id(),revision,pullNumber,headCommit);
     }
 
     public Map<String, Object> projectPullRequestMetadata(java.util.UUID repositoryId, Long repositoryRevision, Long pullNumber) {

@@ -39,6 +39,20 @@ class MixedGraphTraversalPostgresIT {
             for (long[] link : List.of(new long[]{export, imported}, new long[]{next, consumer}))
                 jdbc.update("INSERT INTO contract_links(provider_contract,consumer_contract,confidence) VALUES(?,?,0.4)", link[0], link[1]);
 
+            long callerNode=node(jdbc,a,"Caller");
+            long bridge=node(jdbc,a,"Bridge");
+            long calleeNode=node(jdbc,a,"Callee");
+            long foreignNode=node(jdbc,b,"Foreign");
+            for(long[] pair:List.of(new long[]{callerNode,bridge},new long[]{bridge,calleeNode},new long[]{bridge,foreignNode}))
+                jdbc.update("INSERT INTO code_edges(generation_id,source_node,target_node,edge_type,confidence) VALUES(?,?,?,'CALLS',1)",
+                        a.generation,pair[0],pair[1]);
+            var aRecord=new com.wynk.codecontext.repo.RepositoryStore(jdbc).find("fixture","alpha").orElseThrow();
+            var direct=new GraphQueries(jdbc);
+            assertEquals(List.of("Caller"),direct.neighborRows(aRecord,a.generation,"Bridge",MixedGraphTraversal.Direction.INBOUND)
+                    .stream().map(row->row.get("from_symbol")).toList());
+            assertEquals(List.of("Callee"),direct.neighborRows(aRecord,a.generation,"Bridge",MixedGraphTraversal.Direction.OUTBOUND)
+                    .stream().map(row->row.get("to_symbol")).toList());
+
             // The MCP entry point binds graph SQL to one connection for the duration of each tool request.
             var tx=new org.springframework.transaction.support.TransactionTemplate(
                     new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds));
@@ -87,6 +101,13 @@ class MixedGraphTraversalPostgresIT {
         var sha = "d".repeat(40);
         UUID gen = jdbc.queryForObject("INSERT INTO index_generations(repository_id,generation,commit_sha,published,repository_revision) VALUES(?,1,?,true,1) RETURNING id", UUID.class,id,sha);
         return new Repo(id, gen, sha);
+    }
+
+    private long node(JdbcTemplate jdbc,Repo repo,String name) {
+        return jdbc.queryForObject("""
+            INSERT INTO code_nodes(generation_id,node_type,symbol,qualified_name,file_path,start_line,end_line)
+            VALUES(?,'METHOD',?,?,'Calls.java',1,2) RETURNING id
+            """,Long.class,repo.generation,name,name);
     }
 
     private UUID deployment(JdbcTemplate jdbc, Repo repo, String service) {

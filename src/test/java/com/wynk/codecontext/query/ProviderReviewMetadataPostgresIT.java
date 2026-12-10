@@ -49,6 +49,16 @@ class ProviderReviewMetadataPostgresIT {
             jdbc.update("UPDATE snapshot_pull_requests SET head_commit=? WHERE repository_id=?",next,repo);
             assertTrue(store.fieldsAtHead("readers",repo,1L,7L,head,"PULL").isEmpty());
             assertTrue(store.fieldsAtHead("readers",repo,1L,7L,next,"PULL").isEmpty());
+            var repoRecord=new com.wynk.codecontext.repo.RepositoryStore(jdbc).find("fixture","review").orElseThrow();
+            var payload=tools.jackson.databind.json.JsonMapper.builder().build()
+                    .readTree("{\"title\":\"approved-title\",\"body\":\"withheld-body\"}");
+            policy.acceptSignedPullFields(repoRecord,1L,7L,next,UUID.randomUUID(),payload);
+            assertTrue(store.fieldsAtHead("readers",repo,1L,7L,next,"PULL").isEmpty());
+            org.springframework.test.util.ReflectionTestUtils.setField(policy,"approvedRepositories","fixture/review");
+            policy.acceptSignedPullFields(repoRecord,1L,7L,next,UUID.randomUUID(),payload);
+            assertEquals(Map.of("title","approved-title"),store.fieldsAtHead("readers",repo,1L,7L,next,"PULL"));
+            var serving=(Map<?,?>)policy.projectPullRequestMetadata("readers",repoRecord,1L,7L,next).get("pull");
+            assertEquals(Map.of("title","approved-title"),serving.get("values"));
         } finally {
             admin.execute("DROP SCHEMA "+schema+" CASCADE");
         }
