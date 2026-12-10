@@ -39,36 +39,41 @@ class MixedGraphTraversalPostgresIT {
             for (long[] link : List.of(new long[]{export, imported}, new long[]{next, consumer}))
                 jdbc.update("INSERT INTO contract_links(provider_contract,consumer_contract,confidence) VALUES(?,?,0.4)", link[0], link[1]);
 
-            var out = graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.OUTBOUND, 2);
-            assertEquals(List.of(List.of("shared","shared"), List.of("shared","shared","sink")),
-                    out.paths().stream().map(MixedGraphTraversal.Path::symbols).toList());
-            var chain = out.paths().getLast().hops();
-            assertEquals(List.of(b.generation,c.generation), chain.stream().map(MixedGraphTraversal.Edge::generationId).toList());
-            assertEquals(0.4, chain.getFirst().confidence(), 1e-6);
-            var in = graph.traverse("readers", c.id, c.generation, c.sha, "sink", MixedGraphTraversal.Direction.INBOUND, 2);
-            assertEquals(List.of(a.generation), in.paths().stream().filter(p -> p.hops().size()==2)
-                    .map(p -> p.hops().getLast().generationId()).toList());
+            // The MCP entry point binds graph SQL to one connection for the duration of each tool request.
+            var tx=new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds));
+            tx.executeWithoutResult(status -> {
+                var out = graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.OUTBOUND, 2);
+                assertEquals(List.of(List.of("shared","shared"), List.of("shared","shared","sink")),
+                        out.paths().stream().map(MixedGraphTraversal.Path::symbols).toList());
+                var chain = out.paths().getLast().hops();
+                assertEquals(List.of(b.generation,c.generation), chain.stream().map(MixedGraphTraversal.Edge::generationId).toList());
+                assertEquals(0.4, chain.getFirst().confidence(), 1e-6);
+                var in = graph.traverse("readers", c.id, c.generation, c.sha, "sink", MixedGraphTraversal.Direction.INBOUND, 2);
+                assertEquals(List.of(a.generation), in.paths().stream().filter(p -> p.hops().size()==2)
+                        .map(p -> p.hops().getLast().generationId()).toList());
 
-            var caller = deployment(jdbc, a, "caller");
-            var callee = deployment(jdbc, b, "callee");
-            jdbc.update("""
-                INSERT INTO runtime_observations(id,source_deployment,destination_deployment,kind,destination,http_method,
-                    window_start,window_end,event_count,evidence_key)
-                VALUES(?,?,?,'HTTP_ROUTE','/orders','POST',now()-interval '2 minutes',now()-interval '1 minute',5,'verified-route')
-                """,UUID.randomUUID(),caller,callee);
-            var traffic = graph.traverse("readers",a.id,a.generation,a.sha,"caller",MixedGraphTraversal.Direction.OUTBOUND,1);
-            assertEquals(1,traffic.paths().size());
-            assertEquals("COMPLETE",traffic.completeness());
-            assertTrue(traffic.depthBoundReached());
-            var route=traffic.paths().getFirst().hops().getFirst();
-            assertEquals("RUNTIME_HTTP_ROUTE",route.edgeType());
-            assertEquals(b.generation,route.generationId());
-            assertTrue(route.evidence().contains("verified-route"));
-            var reverse = graph.traverse("readers",b.id,b.generation,b.sha,"callee",MixedGraphTraversal.Direction.INBOUND,1);
-            assertEquals(a.generation, reverse.paths().getFirst().hops().getFirst().generationId());
-            jdbc.update("DELETE FROM team_repository_access WHERE repository_id=?", b.id);
-            assertTrue(graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
-            assertTrue(graph.traverse("readers", b.id, b.generation, b.sha, "shared", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
+                var caller = deployment(jdbc, a, "caller");
+                var callee = deployment(jdbc, b, "callee");
+                jdbc.update("""
+                    INSERT INTO runtime_observations(id,source_deployment,destination_deployment,kind,destination,http_method,
+                        window_start,window_end,event_count,evidence_key)
+                    VALUES(?,?,?,'HTTP_ROUTE','/orders','POST',now()-interval '2 minutes',now()-interval '1 minute',5,'verified-route')
+                    """,UUID.randomUUID(),caller,callee);
+                var traffic = graph.traverse("readers",a.id,a.generation,a.sha,"caller",MixedGraphTraversal.Direction.OUTBOUND,1);
+                assertEquals(1,traffic.paths().size());
+                assertEquals("COMPLETE",traffic.completeness());
+                assertTrue(traffic.depthBoundReached());
+                var route=traffic.paths().getFirst().hops().getFirst();
+                assertEquals("RUNTIME_HTTP_ROUTE",route.edgeType());
+                assertEquals(b.generation,route.generationId());
+                assertTrue(route.evidence().contains("verified-route"));
+                var reverse = graph.traverse("readers",b.id,b.generation,b.sha,"callee",MixedGraphTraversal.Direction.INBOUND,1);
+                assertEquals(a.generation, reverse.paths().getFirst().hops().getFirst().generationId());
+                jdbc.update("DELETE FROM team_repository_access WHERE repository_id=?", b.id);
+                assertTrue(graph.traverse("readers", a.id, a.generation, a.sha, "route", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
+                assertTrue(graph.traverse("readers", b.id, b.generation, b.sha, "shared", MixedGraphTraversal.Direction.BOTH, 3).paths().isEmpty());
+            });
         } finally {
             admin.execute("DROP SCHEMA " + schema + " CASCADE");
         }

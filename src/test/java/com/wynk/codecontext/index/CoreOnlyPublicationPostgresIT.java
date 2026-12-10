@@ -48,7 +48,7 @@ class CoreOnlyPublicationPostgresIT {
             var repo=repos.insert("fixture","core",source.toUri().toString(),"readers","main","SERVICE",mirror.resolve("fixture/core").toString());
             jdbc.update("INSERT INTO team_repository_access(team,repository_id) VALUES('readers',?) ON CONFLICT DO NOTHING",repo.id());
             var index=ctx.getBean(IndexingService.class);
-            String old=null;
+            String old=null,baseline=null;
             for(String method:java.util.List.of("first","second")) {
                 Files.writeString(source.resolve("Example.java"),"class Example { void "+method+"() {} }");
                 git.add().addFilepattern(".").call();
@@ -61,10 +61,34 @@ class CoreOnlyPublicationPostgresIT {
                 assertEquals("disabled",jdbc.queryForObject("SELECT embedding_metadata->>'mode' FROM index_generations WHERE id=?",String.class,complete.generation()));
                 assertTrue(jdbc.queryForObject("SELECT count(*) FROM code_nodes WHERE generation_id=? AND symbol=?",Integer.class,complete.generation(),method)>0);
                 if(old!=null) assertTrue(repos.resolveGeneration("readers",repo.id(),old,RepositoryStore.Capability.COMPLETE).isPresent());
+                if(old!=null) baseline=old;
                 old=sha;
             }
             SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("readers","unused","ROLE_TEAM"));
-            assertTrue(ctx.getBean(CodeContextTools.class).semantic_search("example","fixture/core",3).contains("EMBEDDINGS_DISABLED"));
+            var mcpTools=ctx.getBean(CodeContextTools.class);
+            assertTrue(mcpTools.semantic_search("example","fixture/core",3).contains("EMBEDDINGS_DISABLED"));
+            var now=java.time.Instant.now();
+            var previous=UUID.randomUUID();
+            var current=UUID.randomUUID();
+            var deployment=ctx.getBean(com.wynk.codecontext.runtime.DeploymentController.class);
+            var adminAuth=new TestingAuthenticationToken("readers","unused","ROLE_ADMIN");
+            String artifact="sha256:"+"a".repeat(64);
+            deployment.record("fixture","core",previous,new com.wynk.codecontext.runtime.DeploymentController.Release(
+                    "core-service","staging",baseline,artifact,now.minusSeconds(120)),adminAuth);
+            deployment.record("fixture","core",current,new com.wynk.codecontext.runtime.DeploymentController.Release(
+                    "core-service","staging",old,artifact,now.minusSeconds(60)),adminAuth);
+            var incident=mcpTools.incident_context("fixture/core","core-service","staging",java.time.Instant.now().toString(),1);
+            var json=ctx.getBean(tools.jackson.databind.json.JsonMapper.class);
+            assertEquals("UNAVAILABLE",json.valueToTree(incident).path("deployments").path(0).path("lastKnownGood").path("status").asText());
+            UUID event=UUID.randomUUID();
+            var health=new com.wynk.codecontext.runtime.DeploymentController.Health("GOOD",now.minusSeconds(100),"healthcheck");
+            deployment.health("fixture","core",previous,event,health,adminAuth);
+            deployment.health("fixture","core",previous,event,health,adminAuth);
+            incident=mcpTools.incident_context("fixture/core","core-service","staging",java.time.Instant.now().toString(),1);
+            var knownGood=json.valueToTree(incident).path("deployments").path(0).path("lastKnownGood");
+            assertEquals("ATTESTED_GOOD",knownGood.path("status").asText());
+            assertEquals(baseline,knownGood.path("commit").asText());
+            assertEquals(event.toString(),knownGood.path("event").asText());
         } finally {
             SecurityContextHolder.clearContext();
             admin.execute("DROP SCHEMA "+schema+" CASCADE");

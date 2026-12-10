@@ -1,0 +1,55 @@
+rule_files:
+  - alerts.yaml
+evaluation_interval: 1m
+tests:
+  - name: slow successful MCP requests and signed-push readiness
+    interval: 1m
+    input_series:
+      - series: 'ccp_mcp_success_latency_seconds_bucket{tool="search",le="0.3"}'
+        values: '0+0x24'
+      - series: 'ccp_mcp_success_latency_seconds_bucket{tool="search",le="1"}'
+        values: '0+10x24'
+      - series: 'ccp_mcp_success_latency_seconds_bucket{tool="search",le="+Inf"}'
+        values: '0+10x24'
+      - series: 'ccp_push_to_text_ready_seconds_bucket{le="60"}'
+        values: '0+0x24'
+      - series: 'ccp_push_to_text_ready_seconds_bucket{le="120"}'
+        values: '0+10x24'
+      - series: 'ccp_push_to_text_ready_seconds_bucket{le="+Inf"}'
+        values: '0+10x24'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CodeContextSuccessfulToolLatencyHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CodeContextSuccessfulToolLatencyHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, tool: search}
+            exp_annotations:
+              summary: Successful MCP tool latency exceeds 300 ms
+              description: The p95 for successful requests to search has reached the latency target.
+      - eval_time: 20m
+        alertname: CodeContextTextReadyLag
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Push-to-text-ready lag exceeds the 60s pilot target
+              description: p95 time from signed webhook receipt to TEXT readiness is at or above sixty seconds.
+  - name: latency within target
+    interval: 1m
+    input_series:
+      - series: 'ccp_mcp_success_latency_seconds_bucket{tool="search",le="0.2"}'
+        values: '0+10x24'
+      - series: 'ccp_mcp_success_latency_seconds_bucket{tool="search",le="+Inf"}'
+        values: '0+10x24'
+      - series: 'ccp_push_to_text_ready_seconds_bucket{le="30"}'
+        values: '0+10x24'
+      - series: 'ccp_push_to_text_ready_seconds_bucket{le="+Inf"}'
+        values: '0+10x24'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CodeContextSuccessfulToolLatencyHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CodeContextTextReadyLag
+        exp_alerts: []

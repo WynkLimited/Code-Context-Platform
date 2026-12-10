@@ -24,9 +24,13 @@ Branch `codex/ccp-prd-completion`. **Production verdict NO-GO.**
 | T4.6, T5.1 | Signed receipt-to-TEXT-ready timing recorded and tested with authenticated MCP. Successful per-tool latency uses its own timer. The HLD p95s remain unverified on representative load. |
 | Other tasks | The backlog records exact remaining criteria, including hot-repository scheduling fairness, thin PR-overlay equivalence, REST/Kafka field evidence, availability, live ingress, overload, evaluation and rollout. |
 
-The local run after correcting the V34 fixture expectation and portable SCIP runner passed four selected service-backed cases, including signed push and the populated semantic/impact fixture. A broader earlier run failed on the superseded migration assertion and the restore-fixture handoff that depended on it. The patched Zoekt digest indexed and served a real Git fixture. Python script tests passed 14 cases. Exact candidate checks remain separate from local fixture results.
+The local run after correcting the V34 fixture expectation and portable SCIP runner passed four selected service-backed cases, including signed push and the populated semantic/impact fixture. A broader earlier run failed on the superseded migration assertion and the restore-fixture handoff that depended on it. The patched Zoekt digest indexed and served a real Git fixture. Python script tests passed 17 cases, including workload selection, worker-session reuse, and warmup exclusion. Exact candidate checks remain separate from local fixture results.
 
-**Next checkpoint.** Finish the hosted image scan diagnosis, verify the new incident and catalogue changes against the authenticated integration fixture, and archive the exact SHA and blocking results. Advance the outstanding workflow and isolated-runner requirements after those checks.
+The newer local RCA and graph batch passed two PostgreSQL-backed cases on patched Zoekt. It verified absent versus attested deployment health, idempotent attestation, and revision-scoped traffic traversal. A broader run using the Docker indexer encountered snapshot timeout and concurrent mirror cleanup while resetting a later fixture. Fixture reset now fences new jobs and waits for active repo leases before deleting mirrors. Full suite re-verification remains open.
+
+The hosted image scan on `be46c2c` identified remaining libc, Guava and Plexus findings after the Zoekt update. The fixes are in `852f8c2`. The patched Maven resolver, Java HTTP client, rule and metrics suite passed 19 local cases. [CI for the patched dependency checkpoint](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48534221597) is the exact scan gate to inspect.
+
+**Next checkpoint.** Record exact candidate scan, full Java and PostgreSQL acceptance, and alert results. Stage the separately authorized isolated analyzers and representative success-latency workload once the operator inputs are available.
 
 ## Hosted CCP-01–25 development closure — December 4, 2026
 

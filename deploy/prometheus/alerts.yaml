@@ -57,14 +57,13 @@ groups:
           description: Zoekt, database, embeddings, registry, GitHub or analyzer probes reported failures.
 
       - alert: CodeContextTextReadyLag
-        expr: histogram_quantile(0.95, sum(rate(ccp_push_to_text_ready_seconds_bucket[30m])) by (le)) > 60
+        expr: histogram_quantile(0.95, sum(rate(ccp_push_to_text_ready_seconds_bucket[30m])) by (le)) >= 60
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: Push-to-text-ready lag exceeds the 60s pilot target
-          description: p95 time from signed webhook receipt to TEXT readiness is above sixty seconds.
-
+          description: p95 time from signed webhook receipt to TEXT readiness is at or above sixty seconds.
 
       - alert: CodeContextSuccessfulToolLatencyHigh
         expr: histogram_quantile(0.95, sum(rate(ccp_mcp_success_latency_seconds_bucket[15m])) by (tool, le)) >= 0.3

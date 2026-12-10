@@ -156,6 +156,11 @@ class SharedLibraryImpactPostgresIT {
         // The missed-event test makes its fixtures due explicitly. Keep clock jumps from
         // scheduling unrelated HEAD jobs during compatibility assertions.
         jdbc.execute("ALTER TABLE repositories ALTER COLUMN refresh_due_at SET DEFAULT 'infinity'::timestamptz");
+        // Fence background claims before clearing the preceding fixture's database and mirror paths.
+        jdbc.update("UPDATE repositories SET enabled=false,desired_enabled=false WHERE enabled OR desired_enabled");
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30))
+                .until(() -> Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT NOT EXISTS(SELECT 1 FROM repository_index_leases WHERE lease_expires_at>now())",Boolean.class)));
         jdbc.update("DELETE FROM cross_repo_impact_analyses");
         jdbc.update("DELETE FROM contract_links");
         jdbc.update("DELETE FROM semantic_call_edges");
