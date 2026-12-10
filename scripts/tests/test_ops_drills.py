@@ -40,6 +40,13 @@ class OpsDrillScriptsTest(unittest.TestCase):
         result = self.run_script("fault-drill-local.sh", "zoekt-unreachable", "--dry-run")
         self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_unexecuted_fault_does_not_report_success(self):
+        for mode in ("db-unreachable", "zoekt-unreachable", "disk-pressure"):
+            with self.subTest(mode=mode):
+                result = self.run_script("fault-drill-local.sh", mode)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("recovery evidence", result.stderr)
+
     def test_schema_registry_smoke_dry_run(self):
         result = subprocess.run(
             ["python3", str(ROOT / "scripts" / "schema-registry-otel-smoke.py"), "--dry-run"],

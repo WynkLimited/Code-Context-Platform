@@ -11,6 +11,8 @@ RUN mvn -B -DskipTests package
 
 FROM eclipse-temurin:21-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
 RUN apt-get update && apt-get install -y --no-install-recommends git python3 python3-venv ca-certificates gosu \
+    && apt-get install -y --only-upgrade libc6 libc-bin \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge 2.39-0ubuntu8.13 \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/graphify && /opt/graphify/bin/pip install --no-cache-dir 'graphifyy[ollama]==0.9.118' \
     && groupadd --system --gid 10001 context && useradd --system --uid 10001 --gid 10001 --home-dir /nonexistent context \
