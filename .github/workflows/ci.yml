@@ -58,7 +58,36 @@ jobs:
         run: |
           mkdir -p target
           set -o pipefail
-          mvn --batch-mode --no-transfer-progress test 2>&1 | tee target/unit-tests-maven.log
+          mvn --batch-mode --no-transfer-progress \
+            org.jacoco:jacoco-maven-plugin:0.8.14:prepare-agent test \
+            org.jacoco:jacoco-maven-plugin:0.8.14:report 2>&1 | tee target/unit-tests-maven.log
+      - name: Verify coverage evidence and enforce the approved release floor
+        env:
+          MIN_LINE_COVERAGE: ${{ vars.CCP_MIN_LINE_COVERAGE }}
+          PUBLISH_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_candidate }}
+        run: |
+          python3 - <<'PYCODE'
+          import os
+          import xml.etree.ElementTree as ET
+          report = ET.parse("target/site/jacoco/jacoco.xml").getroot()
+          counter = report.find("counter[@type='LINE']")
+          if counter is None:
+              raise SystemExit("missing JaCoCo line coverage")
+          covered = int(counter.attrib["covered"])
+          total = covered + int(counter.attrib["missed"])
+          if total == 0:
+              raise SystemExit("missing measured Java lines")
+          coverage = covered / total
+          print(f"Java line coverage {coverage:.2%} ({covered}/{total})")
+          raw_floor = os.getenv("MIN_LINE_COVERAGE")
+          if not raw_floor:
+              if os.getenv("PUBLISH_CANDIDATE") == "true":
+                  raise SystemExit("release requires repository variable CCP_MIN_LINE_COVERAGE")
+          else:
+              floor = float(raw_floor)
+              if not 0 < floor <= 1 or coverage < floor:
+                  raise SystemExit(f"Java line coverage misses the configured floor of {floor:.2%}")
+          PYCODE
       - name: Backup and restore script regression tests
         run: |
           set -o pipefail
@@ -407,6 +436,7 @@ jobs:
           name: java-and-postgres-test-reports
           path: |
             target/surefire-reports/**
+            target/site/jacoco/**
             target/failsafe-reports/**
             target/*-maven.log
             target/restore-drill.log
@@ -454,6 +484,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Scan dependency manifests and tracked source for secrets
+        env:
+          # Scan checked-in manifests here. Resolved transitives are scanned in the packed image below.
+          TRIVY_OFFLINE_SCAN: 'true'
         uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
         with:
           scan-type: fs
@@ -463,12 +496,16 @@ jobs:
       - name: Build candidate once
         run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "ccp-candidate:$GITHUB_SHA" .
       - name: Scan runtime packages and embedded dependencies
+        env:
+          TRIVY_OFFLINE_SCAN: 'true'
         uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
         with:
           image-ref: ccp-candidate:${{ github.sha }}
           severity: HIGH,CRITICAL
           exit-code: '1'
       - name: Generate CycloneDX SBOM for the scanned image
+        env:
+          TRIVY_OFFLINE_SCAN: 'true'
         uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
         with:
           image-ref: ccp-candidate:${{ github.sha }}

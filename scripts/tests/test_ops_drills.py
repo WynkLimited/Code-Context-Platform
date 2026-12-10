@@ -22,6 +22,20 @@ class OpsDrillScriptsTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("dry-run", result.stdout)
 
+    def test_upgrade_requires_disposable_target_and_explicit_execution(self):
+        env = dict(os.environ,
+                   UPGRADE_JDBC_URL="jdbc:postgresql://localhost/platform_test",
+                   UPGRADE_DB_USER="user", UPGRADE_DB_PASSWORD="unused",
+                   BASELINE_SQL=__file__, EXPECTED_FLYWAY_HEAD="34",
+                   EXECUTE_UPGRADE_DRILL="0", DRY_RUN="0")
+        result = self.run_script("upgrade-baseline-drill.sh", env=env)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("EXECUTE_UPGRADE_DRILL", result.stderr)
+        env.update(UPGRADE_JDBC_URL="jdbc:postgresql://localhost/platform", EXECUTE_UPGRADE_DRILL="1")
+        result = self.run_script("upgrade-baseline-drill.sh", env=env)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("dedicated _test database", result.stderr)
+
     def test_fault_drill_dry_run(self):
         result = self.run_script("fault-drill-local.sh", "zoekt-unreachable", "--dry-run")
         self.assertEqual(0, result.returncode, result.stderr)
