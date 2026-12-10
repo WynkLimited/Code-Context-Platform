@@ -30,7 +30,11 @@ The newer local RCA and graph batch passed two PostgreSQL-backed cases on patche
 
 The hosted image scan on `be46c2c` identified remaining libc, Guava and Plexus findings after the Zoekt update. The fixes are in `852f8c2`. The patched Maven resolver, Java HTTP client, rule and metrics suite passed 19 local cases. [CI for the patched dependency checkpoint](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48534221597) is the exact scan gate to inspect.
 
-**Next checkpoint.** Record exact candidate scan, full Java and PostgreSQL acceptance, and alert results. Stage the separately authorized isolated analyzers and representative success-latency workload once the operator inputs are available.
+[Hosted CI 48535630268](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48535630268) passed on exact commit `387080f65952e17226bac083de4db7d20412520a`. It ran 411 Java unit tests, 26 PostgreSQL integration cases and 17 script tests, with zero failures, errors or skips in those suites. SCIP passed with and without dependencies. The populated logical restore, candidate image security scan, CodeQL and Prometheus rule tests passed. Java line coverage was 55.34%. The optional image publication job was skipped. The later [run at 33ce621](https://github.com/WynkLimited/Code-Context-Platform/actions/runs/48536371606) stopped Java acceptance when apt could not locate protoc. Its candidate scan and CodeQL passed. CI now uses the upstream checksum-pinned Protobuf archive including well-known types.
+
+Later local checkpoints passed 412 Java unit tests and seven targeted service integrations. Eleven focused cases passed on `9203e32` for retained generation selection, contract evidence, mixed graph direction, caller-chain bounds and last-known-good deployment selection. Signed PR projection passed ten targeted tests and stays off unless the repository and fields are approved. Rule ownership, weekly precision and retirement passed real PostgreSQL tests.
+
+**Next checkpoint.** Confirm mandatory CI on the final feature-branch SHA. Outstanding engineering includes unattended Kubernetes analyzers, complete HTTP wrapper and gateway resolution, deployed stack and mixed impact composition, and remaining upgrade/overload acceptance. Production gates also need the signed pilot scope, representative workloads and approved release/identity infrastructure.
 
 ## Hosted CCP-01–25 development closure — December 4, 2026
 
